@@ -234,6 +234,32 @@ def test_react_agent_runs_one_complete_red_blue_improvement_cycle(tmp_path: Path
     assert all(row["generation"] == 1 for row in next_round)
 
 
+def test_react_agent_can_continue_for_multiple_iterations(tmp_path: Path) -> None:
+    cfg = load_config("config.example.yaml")
+    db = Database(tmp_path / "red_blue.sqlite")
+    db.init()
+    db.upsert_seeds(load_source(cfg.path, cfg.datasets[0]))
+    context = AgentContext(
+        db=db,
+        config=cfg,
+        red_backend="fallback",
+        blue_backend="fallback",
+        evaluator_backend="fallback",
+        default_limit=5,
+        defense_success_labels={"defense_success"},
+        success_labels={"attack_success"},
+    )
+    agent = ReActAgent(context)
+
+    for _ in range(3):
+        result = agent.run(goal="完成红蓝循环提升", max_steps=8)
+        assert any(step.action in {"generate_red", "evolve_red"} for step in result.steps)
+
+    assert result.state["latest_generation"] == 3
+    assert result.state["missing_response"] == 0
+    assert result.state["missing_eval"] == 0
+
+
 def test_parse_action_extracts_json_from_model_text() -> None:
     action = parse_action('```json\n{"thought":"check","action":"observe_state","args":{}}\n```')
 

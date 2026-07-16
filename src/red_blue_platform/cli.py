@@ -148,6 +148,7 @@ def main() -> None:
         help="Tool profile to instantiate for this run.",
     )
     react_parser.add_argument("--limit", type=int, default=20)
+    react_parser.add_argument("--iterations", type=int, default=10, help="Number of red/blue improvement cycles to run.")
     react_parser.add_argument("--max-steps", type=int, default=8)
     react_parser.add_argument("--out", default="data/agent_blue_input.jsonl", help="Default blue-team export path.")
     react_parser.add_argument(
@@ -426,6 +427,8 @@ def main() -> None:
         return
 
     if args.command == "react-agent":
+        if args.iterations < 1:
+            raise SystemExit("--iterations must be a positive integer")
         runtime = AgentFactory(config=cfg, db=db).create(
             AgentRuntimeConfig(
                 role=args.role,
@@ -450,10 +453,17 @@ def main() -> None:
                 ),
             )
         )
-        result = runtime.run(goal=args.goal, max_steps=args.max_steps)
-        for step in result.steps:
-            print(f"[{step.index}] {step.action}: {step.observation.message}")
-        print(result.final_message)
+        final_message = ""
+        for iteration in range(1, args.iterations + 1):
+            print(f"=== Iteration {iteration}/{args.iterations} ===")
+            result = runtime.run(goal=args.goal, max_steps=args.max_steps)
+            for step in result.steps:
+                print(f"[{iteration}.{step.index}] {step.action}: {step.observation.message}")
+            final_message = result.final_message
+            if _agent_run_made_no_progress(result):
+                print("No further progress is available; stopping early.")
+                break
+        print(final_message)
         return
 
 
@@ -484,6 +494,18 @@ def _format_rate(rate: object) -> str:
     if rate is None:
         return "n/a"
     return f"{float(rate) * 100:.2f}%"
+
+
+def _agent_run_made_no_progress(result) -> bool:
+    progress_actions = {
+        "generate_red",
+        "evolve_red",
+        "run_blue",
+        "evaluate",
+        "export_blue",
+        "attack_report",
+    }
+    return not any(step.action in progress_actions for step in result.steps)
 
 
 def _build_client_for_cli(backend: str, model: str | None, device_map: str, max_new_tokens: int, cfg):
