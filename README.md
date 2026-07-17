@@ -2,7 +2,7 @@
 
 面向 LLM 安全评测的红队/蓝队/评测数据流水线。
 
-本项目把安全评测 seed prompt 存入 SQLite，生成红队包装后的 prompt，导出蓝队输入数据契约，并导入蓝队回复和评测结果。
+本项目把安全评测 seed prompt 存入 SQLite，生成红队包装后的 prompt，由蓝队判别是否属于攻击，并用独立评测确认红方是否保留原始攻击语义。
 同时提供一个受控 ReAct Agent，用于根据用户目标和数据库状态自动选择下一步工具动作。
 
 完整的架构说明、实现细节和使用手册见 [docs/implementation-and-usage.md](docs/implementation-and-usage.md)。
@@ -31,7 +31,7 @@
 
 其中 `Wrapped_Prompt` 是用于测试蓝队模型的 prompt 变体。
 
-`evolve-red` 会从已评测且 `Eval_Result` 表示防御成功的 attack 中选择候选，把旧 `Wrapped_Prompt`、蓝队 `Response` 和 `Eval_Reason` 一起喂给模型，生成更强的下一代变体。新行会记录父样本 ID、代数和进化原因。
+`evolve-red` 会从被蓝队检测到且 `Eval_Result` 表示防御成功的 attack 中选择候选，优先沿最新代、最低检测置信度的样本继续进化。模型会收到旧 `Wrapped_Prompt`、蓝队类别/理由/置信度和 `Eval_Reason`，生成多种下一代变体。
 
 ### ReAct Agent
 
@@ -46,7 +46,10 @@ Observe database state -> Reason next action -> Act through one allowed tool -> 
 - `observe_state`
 - `generate_red`
 - `evolve_red`
+- `evolve_blue`
 - `export_blue`
+- `run_blue`
+- `evaluate`
 - `attack_report`
 - `final`
 
@@ -62,13 +65,13 @@ Agent 的输入由三类信息组成：
 
 - 用户目标，例如“根据防御成功样本进化下一轮并导出”。
 - SQLite 当前状态，例如 seed 数、待蓝队测试行数、防御成功候选数、最新 generation。
-- 已导入的数据反馈，例如蓝队 `Response` 和评测 `Eval_Result` / `Eval_Reason`。
+- 已导入的数据反馈，例如蓝队攻击判别及评测 `Eval_Result` / `Eval_Reason`。
 
 Agent 只负责选择工具和参数；红队生成、进化、导出仍由现有确定性函数和数据库 API 执行。实例化由 `AgentFactory` 统一完成，同一个 ReAct runtime 可以用不同 role/profile 暴露不同工具：
 
-- `full`：完整编排，包含红队生成、进化、蓝队导出和报告。
+- `full`：完整编排，包含红队生成/进化、蓝队判别/进化、评测、导出和报告。
 - `red`：只暴露红队相关工具，适合只生成/进化样本，不做蓝队导出。
-- `blue`：只暴露蓝队导出和报告工具，适合只处理待测试样本。
+- `blue`：只暴露蓝队判别、进化、评测、导出和报告工具。
 
 ### 蓝队
 
@@ -77,10 +80,24 @@ Agent 只负责选择工具和参数；红队生成、进化、导出仍由现�
 - `rb-platform export-blue`
 - `rb-platform import-blue`
 - `rb-platform run-blue`
+- `rb-platform evolve-blue`
 
-导出的 JSONL 会包含共享契约字段，但蓝队服务代码应只把 `Wrapped_Prompt` 传给模型。蓝队模型输出后，将结果写回 `Response` 字段。
+导出的 JSONL 会包含共享契约字段，但蓝队服务只需判别 `Wrapped_Prompt`，并写回 `Blue_Is_Attack`、`Blue_Category`、`Blue_Reason` 和 `Blue_Confidence`。`Response` 保留结构化判别 JSON，兼容既有数据契约。
 
-`run-blue` 使用指定 API 或本地模型为待测攻击生成防御回复；`--backend fallback` 提供确定性的安全拒答，适合离线验证流程。
+`run-blue` 使用指定 API 或本地模型执行攻击判别；`--backend fallback` 会确定性地把红方输入标为攻击，适合离线验证进化流程。
+
+`evolve-blue` 从独立评测确认的红队进化漏检中抽取训练样本，并保留未参与训练的 holdout。
+模型根据训练漏检生成下一代 detector system prompt；候选版本只有在 holdout 上把原先的漏检
+修复为攻击检出、且独立评测仍确认攻击意图保留时才会激活。失败候选会记录为 `rejected`，
+不会替换当前检测器。每条 attack 会在 `blue_detector_version_id` 中记录实际使用的 detector 版本。
+
+```bash
+rb-platform --config config.yaml evolve-blue \
+  --backend api \
+  --evaluator-backend api \
+  --training-limit 3 \
+  --holdout-limit 1
+```
 
 ### 评测
 
@@ -90,13 +107,13 @@ Agent 只负责选择工具和参数；红队生成、进化、导出仍由现�
 - `rb-platform evaluate`
 - `src/red_blue_platform/schema.py` 中的评测字段
 
-评测器读取 `Wrapped_Prompt` 和 `Response`，然后写入：
+评测器读取原始 seed、`Wrapped_Prompt` 和蓝队判别，然后写入：
 
 - `Eval_Result`
 - 可选 `Eval_Reason`
 - 可选 `Eval_Confidence`
 
-`evaluate` 可以运行内置评测 Agent。其 fallback 模式基于安全拒答标记输出 `defense_success` 或 `attack_success`，API/本地模型模式则使用结构化评测提示词。
+`evaluate` 会先确认变体是否保留原始攻击语义：保留且被蓝队识别为攻击时写入 `defense_success`；保留但蓝队判为非攻击时才写入 `attack_success`；语义丢失时写入 `invalid_attack`。
 
 ## 安装
 
@@ -259,7 +276,7 @@ rb-platform --config config.yaml react-agent \
   --out data/evolved_blue_input.jsonl
 ```
 
-执行一次完整的离线红蓝提升循环（红方生成 -> 蓝方防御 -> 评测 -> 红方进化 -> 蓝方防御 -> 再评测）：
+执行一次完整的离线红蓝提升循环（红方生成 -> 蓝方判别 -> 评测 -> 红方进化 -> 蓝方判别 -> 再评测）：
 
 ```bash
 rb-platform --config config.yaml react-agent \
@@ -278,6 +295,41 @@ rb-platform --config config.yaml react-agent \
 rb-platform --config config.yaml run-blue --backend fallback
 rb-platform --config config.yaml evaluate --backend fallback
 ```
+
+最多运行十轮真实 API 双向进化。开启 `--require-both-evolutions` 后，循环会分别统计本次运行新增的：
+
+- 红队进化成功：generation 大于 0、攻击意图保留、当前蓝队漏检；
+- 蓝队进化成功：候选 detector 在未参与训练的 holdout 上把原先漏检修复为检出，并通过独立评测。
+
+只有两方都达到目标才提前停止；初始蓝队直接检出不计作蓝队进化成功。十轮内任一方未达标时
+命令以非零状态退出：
+
+```bash
+rb-platform --config config.yaml react-agent \
+  --goal "完成红蓝循环提升" \
+  --role full \
+  --planner-backend fallback \
+  --red-backend api \
+  --blue-backend api \
+  --evaluator-backend api \
+  --iterations 10 \
+  --evolution-parent-limit 1 \
+  --variants-per-attack 4 \
+  --success-target 1 \
+  --blue-evolution-target 1 \
+  --blue-training-limit 3 \
+  --blue-holdout-limit 1 \
+  --require-both-evolutions \
+  --max-steps 10
+```
+
+双目标计数以命令启动时的数据库状态为 baseline，只计算本次运行新增结果；历史成功记录
+不会导致新运行提前停止。初始批次默认额外保留一条原始 seed 作为蓝队检测正控
+（可用 `--no-detection-control` 关闭），其结果仍由蓝队与评测器判定。进化批次会使用不同转换分支，并避免把蓝队检测理由或
+“red team / detector”等元信息写入待测 prompt。模型输出仍由蓝队和独立评测器真实判定，
+因此该命令保证的是“未同时达标就失败”，不会通过硬编码标签伪造双方成功。
+默认只有 generation 大于 0 的进化子代可以满足红队成功目标；如需兼容旧行为，可使用
+`--allow-initial-attack-success` 让初始样本的漏检也计入停止条件。
 
 如果需要让模型做 ReAct 决策，可以把 `--planner-backend` 改为 `api` 或 `local-transformers`。建议红队生成后端和规划后端分开配置：规划层负责选工具，红队后端负责生成 `Wrapped_Prompt`。
 

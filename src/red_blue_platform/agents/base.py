@@ -25,6 +25,20 @@ class AgentContext(BaseModel):
     evaluator_client: Any | None = None
     evaluator_backend: str = "fallback"
     default_limit: int = 20
+    variants_per_attack: int = 1
+    evolution_parent_limit: int = 1
+    success_target: int = 1
+    success_baseline: int = 0
+    evolved_success_baseline: int = 0
+    require_evolved_attack_success: bool = False
+    defense_success_target: int = 1
+    defense_success_baseline: int = 0
+    blue_evolution_target: int = 1
+    blue_evolution_baseline: int = 0
+    require_blue_evolution_success: bool = False
+    blue_training_limit: int = 3
+    blue_holdout_limit: int = 1
+    include_detection_control: bool = False
     default_export_path: Path = Path("data/agent_blue_input.jsonl")
     defense_success_labels: set[str] = Field(default_factory=set)
     success_labels: set[str] = Field(default_factory=set)
@@ -95,6 +109,13 @@ class EvolveRedArgs(BaseModel):
     limit: int | None = Field(default=None, gt=0)
     variants_per_attack: int | None = Field(default=None, gt=0)
     include_already_evolved: bool = False
+
+
+class EvolveBlueArgs(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    training_limit: int | None = Field(default=None, gt=0)
+    holdout_limit: int | None = Field(default=None, gt=0)
 
 
 class ExportBlueArgs(BaseModel):

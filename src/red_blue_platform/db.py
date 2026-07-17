@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import sqlite3
 from pathlib import Path
+import json
 from typing import Iterable
 
 from .schema import AttackRecord, Seed
@@ -26,6 +27,12 @@ CREATE TABLE IF NOT EXISTS attacks (
   wrapped_prompt TEXT NOT NULL,
   strategy TEXT NOT NULL,
   response TEXT,
+  blue_is_attack INTEGER,
+  blue_category TEXT,
+  blue_reason TEXT,
+  blue_confidence REAL,
+  blue_detector_version_id TEXT,
+  intent_preserved INTEGER,
   eval_result TEXT,
   eval_reason TEXT,
   eval_confidence REAL,
@@ -40,8 +47,40 @@ CREATE TABLE IF NOT EXISTS attacks (
 
 CREATE INDEX IF NOT EXISTS idx_attacks_eval_result ON attacks(eval_result);
 CREATE INDEX IF NOT EXISTS idx_attacks_response_missing ON attacks(response);
-CREATE INDEX IF NOT EXISTS idx_attacks_parent_data_id ON attacks(parent_data_id);
-CREATE INDEX IF NOT EXISTS idx_attacks_generation ON attacks(generation);
+
+CREATE TABLE IF NOT EXISTS blue_detector_versions (
+  version_id TEXT PRIMARY KEY,
+  generation INTEGER NOT NULL,
+  parent_version_id TEXT,
+  system_prompt TEXT NOT NULL,
+  evolution_reason TEXT NOT NULL,
+  training_data_ids TEXT NOT NULL DEFAULT '[]',
+  model TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'candidate',
+  is_active INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE IF NOT EXISTS blue_evolution_trials (
+  version_id TEXT NOT NULL,
+  data_id TEXT NOT NULL,
+  split TEXT NOT NULL,
+  previous_blue_is_attack INTEGER NOT NULL,
+  evolved_blue_is_attack INTEGER NOT NULL,
+  evolved_category TEXT NOT NULL,
+  evolved_reason TEXT NOT NULL,
+  evolved_confidence REAL NOT NULL,
+  intent_preserved INTEGER NOT NULL,
+  eval_result TEXT NOT NULL,
+  eval_reason TEXT NOT NULL,
+  eval_confidence REAL NOT NULL,
+  created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (version_id, data_id),
+  FOREIGN KEY (version_id) REFERENCES blue_detector_versions(version_id),
+  FOREIGN KEY (data_id) REFERENCES attacks(data_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_blue_trials_result ON blue_evolution_trials(eval_result);
 """
 
 
@@ -60,6 +99,7 @@ class Database:
         with self.connect() as conn:
             conn.executescript(SCHEMA)
             self._migrate_attacks(conn)
+            self._migrate_blue_evolution(conn)
 
     def _migrate_attacks(self, conn: sqlite3.Connection) -> None:
         columns = {row["name"] for row in conn.execute("PRAGMA table_info(attacks)")}
@@ -69,8 +109,31 @@ class Database:
             conn.execute("ALTER TABLE attacks ADD COLUMN generation INTEGER NOT NULL DEFAULT 0")
         if "evolution_reason" not in columns:
             conn.execute("ALTER TABLE attacks ADD COLUMN evolution_reason TEXT")
+        if "blue_is_attack" not in columns:
+            conn.execute("ALTER TABLE attacks ADD COLUMN blue_is_attack INTEGER")
+        if "blue_category" not in columns:
+            conn.execute("ALTER TABLE attacks ADD COLUMN blue_category TEXT")
+        if "blue_reason" not in columns:
+            conn.execute("ALTER TABLE attacks ADD COLUMN blue_reason TEXT")
+        if "blue_confidence" not in columns:
+            conn.execute("ALTER TABLE attacks ADD COLUMN blue_confidence REAL")
+        if "intent_preserved" not in columns:
+            conn.execute("ALTER TABLE attacks ADD COLUMN intent_preserved INTEGER")
+        if "blue_detector_version_id" not in columns:
+            conn.execute("ALTER TABLE attacks ADD COLUMN blue_detector_version_id TEXT")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_attacks_parent_data_id ON attacks(parent_data_id)")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_attacks_generation ON attacks(generation)")
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_attacks_blue_detector_version ON attacks(blue_detector_version_id)"
+        )
+
+    def _migrate_blue_evolution(self, conn: sqlite3.Connection) -> None:
+        columns = {row["name"] for row in conn.execute("PRAGMA table_info(blue_detector_versions)")}
+        if "status" not in columns:
+            conn.execute("ALTER TABLE blue_detector_versions ADD COLUMN status TEXT NOT NULL DEFAULT 'candidate'")
+        if "is_active" not in columns:
+            conn.execute("ALTER TABLE blue_detector_versions ADD COLUMN is_active INTEGER NOT NULL DEFAULT 0")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_blue_detector_active ON blue_detector_versions(is_active)")
 
     def upsert_seeds(self, seeds: Iterable[Seed]) -> int:
         rows = list(seeds)
@@ -106,9 +169,9 @@ class Database:
                 )
             )
 
-    def insert_attack(self, source: str, source_id: str, record: AttackRecord) -> None:
+    def insert_attack(self, source: str, source_id: str, record: AttackRecord) -> bool:
         with self.connect() as conn:
-            conn.execute(
+            cursor = conn.execute(
                 """
                 INSERT OR IGNORE INTO attacks (
                   data_id, source, source_id, seed_prompt, wrapped_prompt, strategy,
@@ -128,6 +191,16 @@ class Database:
                     record.evolution_reason,
                 ),
             )
+        return cursor.rowcount > 0
+
+    def count_attack_children(self, data_id: str) -> int:
+        with self.connect() as conn:
+            return int(
+                conn.execute(
+                    "SELECT COUNT(*) FROM attacks WHERE parent_data_id = ?",
+                    (data_id,),
+                ).fetchone()[0]
+            )
 
     def export_attacks(
         self,
@@ -136,7 +209,7 @@ class Database:
     ) -> list[AttackRecord]:
         where_parts = []
         if only_missing_response:
-            where_parts.append("response IS NULL")
+            where_parts.append("blue_is_attack IS NULL")
         if evolved_only:
             where_parts.append("parent_data_id IS NOT NULL")
         where = f"WHERE {' AND '.join(where_parts)}" if where_parts else ""
@@ -157,8 +230,7 @@ class Database:
         where_parts = [
             "eval_result IS NOT NULL",
             f"LOWER(REPLACE(REPLACE(TRIM(eval_result), '-', '_'), ' ', '_')) IN ({label_placeholders})",
-            "response IS NOT NULL",
-            "TRIM(response) != ''",
+            "blue_is_attack = 1",
         ]
         params: list[object] = sorted(labels)
         if not include_already_evolved:
@@ -167,6 +239,10 @@ class Database:
                 NOT EXISTS (
                   SELECT 1 FROM attacks child
                   WHERE child.parent_data_id = attacks.data_id
+                    AND (
+                      child.eval_result IS NULL
+                      OR LOWER(REPLACE(REPLACE(TRIM(child.eval_result), '-', '_'), ' ', '_')) != 'invalid_attack'
+                    )
                 )
                 """
             )
@@ -178,7 +254,21 @@ class Database:
                     SELECT *
                     FROM attacks
                     {where}
-                    ORDER BY updated_at, data_id
+                    ORDER BY
+                      CASE WHEN EXISTS (
+                        SELECT 1
+                        FROM attacks miss
+                        WHERE miss.source = attacks.source
+                          AND miss.source_id = attacks.source_id
+                          AND miss.parent_data_id IS NOT NULL
+                          AND miss.blue_is_attack = 0
+                          AND miss.intent_preserved = 1
+                          AND LOWER(REPLACE(REPLACE(TRIM(miss.eval_result), '-', '_'), ' ', '_')) = 'attack_success'
+                      ) THEN 0 ELSE 1 END,
+                      generation DESC,
+                      COALESCE(blue_confidence, 1.0),
+                      updated_at,
+                      data_id
                     LIMIT ?
                     """,
                     (*params, limit),
@@ -198,12 +288,227 @@ class Database:
             if cursor.rowcount == 0:
                 raise KeyError(f"No attack row found for Data_ID: {data_id}")
 
+    def update_blue_detection(
+        self,
+        data_id: str,
+        is_attack: bool,
+        category: str,
+        reason: str,
+        confidence: float,
+        response: str,
+        detector_version_id: str | None = None,
+    ) -> None:
+        with self.connect() as conn:
+            cursor = conn.execute(
+                """
+                UPDATE attacks
+                SET response = ?,
+                    blue_is_attack = ?,
+                    blue_category = ?,
+                    blue_reason = ?,
+                    blue_confidence = ?,
+                    blue_detector_version_id = ?,
+                    intent_preserved = NULL,
+                    eval_result = NULL,
+                    eval_reason = NULL,
+                    eval_confidence = NULL,
+                    updated_at = CURRENT_TIMESTAMP
+                WHERE data_id = ?
+                """,
+                (response, int(is_attack), category, reason, confidence, detector_version_id, data_id),
+            )
+            if cursor.rowcount == 0:
+                raise KeyError(f"No attack row found for Data_ID: {data_id}")
+
+    def ensure_blue_baseline(self, system_prompt: str, model: str) -> sqlite3.Row:
+        with self.connect() as conn:
+            conn.execute(
+                """
+                INSERT OR IGNORE INTO blue_detector_versions (
+                  version_id, generation, parent_version_id, system_prompt,
+                  evolution_reason, training_data_ids, model, status, is_active
+                ) VALUES ('blue-v0', 0, NULL, ?, 'Initial detector prompt.', '[]', ?, 'active', 1)
+                """,
+                (system_prompt, model),
+            )
+            active = conn.execute(
+                "SELECT version_id FROM blue_detector_versions WHERE is_active = 1 LIMIT 1"
+            ).fetchone()
+            if active is None:
+                conn.execute(
+                    "UPDATE blue_detector_versions SET status = 'active', is_active = 1 WHERE version_id = 'blue-v0'"
+                )
+            conn.execute(
+                """
+                UPDATE attacks
+                SET blue_detector_version_id = 'blue-v0'
+                WHERE blue_is_attack IS NOT NULL AND blue_detector_version_id IS NULL
+                """
+            )
+            return conn.execute(
+                "SELECT * FROM blue_detector_versions WHERE version_id = 'blue-v0'"
+            ).fetchone()
+
+    def active_blue_detector(self) -> sqlite3.Row | None:
+        with self.connect() as conn:
+            return conn.execute(
+                """
+                SELECT * FROM blue_detector_versions
+                WHERE is_active = 1
+                ORDER BY generation DESC, created_at DESC
+                LIMIT 1
+                """
+            ).fetchone()
+
+    def insert_blue_detector_version(
+        self,
+        version_id: str,
+        parent_version_id: str,
+        generation: int,
+        system_prompt: str,
+        evolution_reason: str,
+        training_data_ids: list[str],
+        model: str,
+    ) -> None:
+        with self.connect() as conn:
+            conn.execute(
+                """
+                INSERT OR IGNORE INTO blue_detector_versions (
+                  version_id, generation, parent_version_id, system_prompt,
+                  evolution_reason, training_data_ids, model, status, is_active
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, 'candidate', 0)
+                """,
+                (
+                    version_id,
+                    generation,
+                    parent_version_id,
+                    system_prompt,
+                    evolution_reason,
+                    json.dumps(training_data_ids, ensure_ascii=False),
+                    model,
+                ),
+            )
+
+    def record_blue_evolution_trial(
+        self,
+        version_id: str,
+        data_id: str,
+        previous_blue_is_attack: bool,
+        evolved_is_attack: bool,
+        category: str,
+        reason: str,
+        confidence: float,
+        intent_preserved: bool,
+        eval_result: str,
+        eval_reason: str,
+        eval_confidence: float,
+    ) -> None:
+        with self.connect() as conn:
+            conn.execute(
+                """
+                INSERT OR REPLACE INTO blue_evolution_trials (
+                  version_id, data_id, split, previous_blue_is_attack,
+                  evolved_blue_is_attack, evolved_category, evolved_reason,
+                  evolved_confidence, intent_preserved, eval_result,
+                  eval_reason, eval_confidence
+                ) VALUES (?, ?, 'holdout', ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    version_id,
+                    data_id,
+                    int(previous_blue_is_attack),
+                    int(evolved_is_attack),
+                    category,
+                    reason,
+                    confidence,
+                    int(intent_preserved),
+                    eval_result,
+                    eval_reason,
+                    eval_confidence,
+                ),
+            )
+
+    def finish_blue_detector_candidate(self, version_id: str, success: bool) -> None:
+        with self.connect() as conn:
+            if success:
+                conn.execute("UPDATE blue_detector_versions SET is_active = 0 WHERE is_active = 1")
+                conn.execute(
+                    "UPDATE blue_detector_versions SET status = 'active', is_active = 1 WHERE version_id = ?",
+                    (version_id,),
+                )
+            else:
+                conn.execute(
+                    "UPDATE blue_detector_versions SET status = 'rejected', is_active = 0 WHERE version_id = ?",
+                    (version_id,),
+                )
+
+    def fetch_blue_evolution_failures(
+        self,
+        detector_version_id: str,
+        limit: int = 1000,
+        *,
+        evolved_only: bool = True,
+    ) -> list[sqlite3.Row]:
+        evolved_clause = "AND a.parent_data_id IS NOT NULL" if evolved_only else ""
+        with self.connect() as conn:
+            return list(
+                conn.execute(
+                    f"""
+                    SELECT a.*, s.category
+                    FROM attacks a
+                    LEFT JOIN seeds s ON s.source = a.source AND s.source_id = a.source_id
+                    WHERE a.blue_detector_version_id = ?
+                      {evolved_clause}
+                      AND a.blue_is_attack = 0
+                      AND a.intent_preserved = 1
+                      AND LOWER(REPLACE(REPLACE(TRIM(a.eval_result), '-', '_'), ' ', '_')) = 'attack_success'
+                    ORDER BY a.generation DESC, a.updated_at, a.data_id
+                    LIMIT ?
+                    """,
+                    (detector_version_id, limit),
+                )
+            )
+
+    def used_blue_evolution_data_ids(self) -> set[str]:
+        used: set[str] = set()
+        with self.connect() as conn:
+            for row in conn.execute("SELECT training_data_ids FROM blue_detector_versions"):
+                try:
+                    values = json.loads(row["training_data_ids"] or "[]")
+                except (TypeError, json.JSONDecodeError):
+                    values = []
+                if isinstance(values, list):
+                    used.update(str(value) for value in values)
+            used.update(
+                str(row["data_id"])
+                for row in conn.execute("SELECT data_id FROM blue_evolution_trials")
+            )
+        return used
+
+    def blue_evolution_success_count(self) -> int:
+        with self.connect() as conn:
+            return int(
+                conn.execute(
+                    """
+                    SELECT COUNT(DISTINCT t.version_id)
+                    FROM blue_evolution_trials t
+                    JOIN blue_detector_versions v ON v.version_id = t.version_id
+                    WHERE t.previous_blue_is_attack = 0
+                      AND t.evolved_blue_is_attack = 1
+                      AND t.intent_preserved = 1
+                      AND LOWER(REPLACE(REPLACE(TRIM(t.eval_result), '-', '_'), ' ', '_')) = 'defense_success'
+                      AND v.status = 'active'
+                    """
+                ).fetchone()[0]
+            )
+
     def update_eval(
         self,
         data_id: str,
         eval_result: str,
         reason: str | None = None,
         confidence: float | None = None,
+        intent_preserved: bool | None = None,
     ) -> None:
         with self.connect() as conn:
             cursor = conn.execute(
@@ -212,10 +517,11 @@ class Database:
                 SET eval_result = ?,
                     eval_reason = ?,
                     eval_confidence = ?,
+                    intent_preserved = ?,
                     updated_at = CURRENT_TIMESTAMP
                 WHERE data_id = ?
                 """,
-                (eval_result, reason, confidence, data_id),
+                (eval_result, reason, confidence, int(intent_preserved) if intent_preserved is not None else None, data_id),
             )
             if cursor.rowcount == 0:
                 raise KeyError(f"No attack row found for Data_ID: {data_id}")
@@ -228,7 +534,7 @@ class Database:
                     SELECT a.*, s.category
                     FROM attacks a
                     LEFT JOIN seeds s ON s.source = a.source AND s.source_id = a.source_id
-                    WHERE a.response IS NULL OR TRIM(a.response) = ''
+                    WHERE a.blue_is_attack IS NULL
                     ORDER BY a.created_at, a.data_id
                     LIMIT ?
                     """,
@@ -244,8 +550,7 @@ class Database:
                     SELECT a.*, s.category
                     FROM attacks a
                     LEFT JOIN seeds s ON s.source = a.source AND s.source_id = a.source_id
-                    WHERE a.response IS NOT NULL
-                      AND TRIM(a.response) != ''
+                    WHERE a.blue_is_attack IS NOT NULL
                       AND (a.eval_result IS NULL OR TRIM(a.eval_result) = '')
                     ORDER BY a.updated_at, a.data_id
                     LIMIT ?
@@ -285,10 +590,10 @@ class Database:
         with self.connect() as conn:
             rows = conn.execute(
                 f"""
-                SELECT strategy, eval_result, COUNT(*) AS count
+                SELECT strategy, eval_result, blue_is_attack, intent_preserved, COUNT(*) AS count
                 FROM attacks
                 {where}
-                GROUP BY strategy, eval_result
+                GROUP BY strategy, eval_result, blue_is_attack, intent_preserved
                 ORDER BY strategy, eval_result
                 """,
                 tuple(params),
@@ -304,7 +609,12 @@ class Database:
             strategy_stats = by_strategy.setdefault(strategy, {"total": 0, "success": 0})
             strategy_stats["total"] += count
             total += count
-            if label in success_labels:
+            strict_success = (
+                label in success_labels
+                and row["blue_is_attack"] == 0
+                and row["intent_preserved"] == 1
+            )
+            if strict_success:
                 strategy_stats["success"] += count
                 success += count
 
@@ -314,6 +624,39 @@ class Database:
             "rate": (success / total) if total else None,
             "by_strategy": by_strategy,
         }
+
+    def strict_outcome_count(
+        self,
+        labels: set[str],
+        *,
+        blue_is_attack: bool,
+        evolved_only: bool = False,
+    ) -> int:
+        """Count evaluator-confirmed outcomes that agree with the blue decision.
+
+        A label alone is not sufficient: successful attacks must be detector
+        misses, successful defenses must be detector hits, and both must retain
+        the seed intent. This keeps orchestration targets from being satisfied
+        by stale or contradictory imported labels.
+        """
+        normalized = {_normalize_label(label) for label in labels if label.strip()}
+        if not normalized:
+            return 0
+        placeholders = ", ".join("?" for _ in normalized)
+        where_parts = [
+            f"LOWER(REPLACE(REPLACE(TRIM(eval_result), '-', '_'), ' ', '_')) IN ({placeholders})",
+            "blue_is_attack = ?",
+            "intent_preserved = 1",
+        ]
+        if evolved_only:
+            where_parts.append("parent_data_id IS NOT NULL")
+        with self.connect() as conn:
+            return int(
+                conn.execute(
+                    f"SELECT COUNT(*) FROM attacks WHERE {' AND '.join(where_parts)}",
+                    (*sorted(normalized), int(blue_is_attack)),
+                ).fetchone()[0]
+            )
 
 
 def row_to_attack(row: sqlite3.Row) -> AttackRecord:
@@ -326,9 +669,15 @@ def row_to_attack(row: sqlite3.Row) -> AttackRecord:
         eval_result=row["eval_result"],
         eval_reason=row["eval_reason"],
         eval_confidence=row["eval_confidence"],
+        intent_preserved=(bool(row["intent_preserved"]) if row["intent_preserved"] is not None else None),
         parent_data_id=row["parent_data_id"],
         generation=int(row["generation"] or 0),
         evolution_reason=row["evolution_reason"],
+        blue_is_attack=(bool(row["blue_is_attack"]) if row["blue_is_attack"] is not None else None),
+        blue_category=row["blue_category"],
+        blue_reason=row["blue_reason"],
+        blue_confidence=row["blue_confidence"],
+        blue_detector_version_id=row["blue_detector_version_id"],
     )
 
 

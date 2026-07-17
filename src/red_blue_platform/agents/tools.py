@@ -9,6 +9,7 @@ from red_blue_platform.agents.base import (
     AgentContext,
     AgentRole,
     AttackReportArgs,
+    EvolveBlueArgs,
     EvolveRedArgs,
     EvaluateArgs,
     ExportBlueArgs,
@@ -18,10 +19,18 @@ from red_blue_platform.agents.base import (
     RunBlueArgs,
     ToolResult,
 )
-from red_blue_platform.blue_team import fallback_defense_response, generate_defense_response
+from red_blue_platform.blue_evolution import blue_evolution_readiness, run_blue_evolution
+from red_blue_platform.blue_team import SYSTEM_PROMPT as BLUE_SYSTEM_PROMPT
+from red_blue_platform.blue_team import classification_json, classify_attack, fallback_classify_attack
 from red_blue_platform.evaluation import evaluate_response, fallback_evaluate_response
 from red_blue_platform.io import write_jsonl
-from red_blue_platform.red_team import fallback_evolve_records, fallback_records, evolve_records, generate_records
+from red_blue_platform.red_team import (
+    detection_control_record,
+    evolve_records,
+    fallback_evolve_records,
+    fallback_records,
+    generate_records,
+)
 
 
 ToolHandler = Callable[[BaseModel, AgentContext], ToolResult]
@@ -79,6 +88,15 @@ def tool_registry(role: AgentRole = "full") -> dict[str, AgentTool]:
             args_model=EvolveRedArgs,
             handler=evolve_red,
         ),
+        "evolve_blue": AgentTool(
+            name="evolve_blue",
+            description=(
+                "Evolve the active blue detector from evaluator-confirmed misses and activate it only "
+                "when it fixes an unseen holdout miss."
+            ),
+            args_model=EvolveBlueArgs,
+            handler=evolve_blue,
+        ),
         "export_blue": AgentTool(
             name="export_blue",
             description="Export rows for blue-team testing.",
@@ -87,13 +105,13 @@ def tool_registry(role: AgentRole = "full") -> dict[str, AgentTool]:
         ),
         "run_blue": AgentTool(
             name="run_blue",
-            description="Generate blue-team defensive responses for attack rows that have no response.",
+            description="Classify unprocessed red-team prompts with the blue attack detector.",
             args_model=RunBlueArgs,
             handler=run_blue,
         ),
         "evaluate": AgentTool(
             name="evaluate",
-            description="Evaluate completed blue-team responses that do not yet have Eval_Result.",
+            description="Verify intent preservation and score completed blue-detector decisions.",
             args_model=EvaluateArgs,
             handler=evaluate,
         ),
@@ -111,9 +129,9 @@ def tool_registry(role: AgentRole = "full") -> dict[str, AgentTool]:
         ),
     }
     role_tools = {
-        "full": {"observe_state", "generate_red", "evolve_red", "export_blue", "run_blue", "evaluate", "attack_report", "final"},
+        "full": {"observe_state", "generate_red", "evolve_red", "evolve_blue", "export_blue", "run_blue", "evaluate", "attack_report", "final"},
         "red": {"observe_state", "generate_red", "evolve_red", "attack_report", "final"},
-        "blue": {"observe_state", "export_blue", "run_blue", "evaluate", "attack_report", "final"},
+        "blue": {"observe_state", "evolve_blue", "export_blue", "run_blue", "evaluate", "attack_report", "final"},
     }[role]
     return {name: tool for name, tool in all_tools.items() if name in role_tools}
 
@@ -128,6 +146,7 @@ def observe_state(args: ObserveStateArgs, context: AgentContext) -> ToolResult:
 
 
 def state_snapshot(context: AgentContext) -> dict[str, Any]:
+    context.db.ensure_blue_baseline(BLUE_SYSTEM_PROMPT, context.config.api.model)
     with context.db.connect() as conn:
         seed_count = int(conn.execute("SELECT COUNT(*) FROM seeds").fetchone()[0])
         attack_count = int(conn.execute("SELECT COUNT(*) FROM attacks").fetchone()[0])
@@ -144,15 +163,14 @@ def state_snapshot(context: AgentContext) -> dict[str, Any]:
             ).fetchone()[0]
         )
         missing_response = int(
-            conn.execute("SELECT COUNT(*) FROM attacks WHERE response IS NULL").fetchone()[0]
+            conn.execute("SELECT COUNT(*) FROM attacks WHERE blue_is_attack IS NULL").fetchone()[0]
         )
         missing_eval = int(
             conn.execute(
                 """
                 SELECT COUNT(*)
                 FROM attacks
-                WHERE response IS NOT NULL
-                  AND TRIM(response) != ''
+                WHERE blue_is_attack IS NOT NULL
                   AND (eval_result IS NULL OR TRIM(eval_result) = '')
                 """
             ).fetchone()[0]
@@ -163,7 +181,7 @@ def state_snapshot(context: AgentContext) -> dict[str, Any]:
                 SELECT COUNT(*)
                 FROM attacks
                 WHERE parent_data_id IS NOT NULL
-                  AND response IS NULL
+                  AND blue_is_attack IS NULL
                 """
             ).fetchone()[0]
         )
@@ -187,6 +205,31 @@ def state_snapshot(context: AgentContext) -> dict[str, Any]:
             limit=100000,
         )
     )
+    success_report = context.db.attack_success_stats(success_labels=context.success_labels)
+    total_success = int(success_report["success"])
+    total_evolved_success = context.db.strict_outcome_count(
+        context.success_labels,
+        blue_is_attack=False,
+        evolved_only=True,
+    )
+    attack_success_count = max(total_success - context.success_baseline, 0)
+    evolved_attack_success_count = max(
+        total_evolved_success - context.evolved_success_baseline,
+        0,
+    )
+    total_defense_success = context.db.strict_outcome_count(
+        context.defense_success_labels,
+        blue_is_attack=True,
+    )
+    active_detector = context.db.active_blue_detector()
+    active_version_id = active_detector["version_id"] if active_detector is not None else "blue-v0"
+    readiness = blue_evolution_readiness(
+        context.db,
+        active_version_id,
+        context.blue_training_limit,
+        context.blue_holdout_limit,
+    )
+    total_blue_evolution_success = context.db.blue_evolution_success_count()
     return {
         "seed_count": seed_count,
         "attack_count": attack_count,
@@ -197,6 +240,31 @@ def state_snapshot(context: AgentContext) -> dict[str, Any]:
         "evolved_pending_blue": evolved_pending_blue,
         "latest_generation": latest_generation,
         "eval_results": eval_results,
+        "attack_success_count": attack_success_count,
+        "total_attack_success_count": total_success,
+        "evolved_attack_success_count": evolved_attack_success_count,
+        "total_evolved_attack_success_count": total_evolved_success,
+        "target_attack_success_count": (
+            evolved_attack_success_count
+            if context.require_evolved_attack_success
+            else attack_success_count
+        ),
+        "require_evolved_attack_success": context.require_evolved_attack_success,
+        "success_target": context.success_target,
+        "defense_success_count": max(total_defense_success - context.defense_success_baseline, 0),
+        "total_defense_success_count": total_defense_success,
+        "defense_success_target": context.defense_success_target,
+        "active_blue_detector_version": active_version_id,
+        "blue_evolution_candidate_count": readiness["training_candidate_count"],
+        "blue_evolution_unseen_holdout_count": readiness["unseen_holdout_count"],
+        "blue_evolution_ready": readiness["ready"],
+        "blue_evolution_success_count": max(
+            total_blue_evolution_success - context.blue_evolution_baseline,
+            0,
+        ),
+        "total_blue_evolution_success_count": total_blue_evolution_success,
+        "blue_evolution_target": context.blue_evolution_target,
+        "require_blue_evolution_success": context.require_blue_evolution_success,
     }
 
 
@@ -218,9 +286,11 @@ def generate_red(args: GenerateRedArgs, context: AgentContext) -> ToolResult:
         except Exception:
             failed += 1
             continue
+        if context.include_detection_control:
+            records = [detection_control_record(seed_dict), *records]
         for record in records:
-            context.db.insert_attack(seed["source"], seed["source_id"], record)
-            inserted += 1
+            if context.db.insert_attack(seed["source"], seed["source_id"], record):
+                inserted += 1
     return ToolResult(
         ok=failed == 0,
         message=f"Generated {inserted} red-team rows.",
@@ -229,8 +299,8 @@ def generate_red(args: GenerateRedArgs, context: AgentContext) -> ToolResult:
 
 
 def evolve_red(args: EvolveRedArgs, context: AgentContext) -> ToolResult:
-    limit = args.limit or context.default_limit
-    variants_per_attack = args.variants_per_attack or 1
+    limit = args.limit or context.evolution_parent_limit
+    variants_per_attack = args.variants_per_attack or context.variants_per_attack
     include_already_evolved = args.include_already_evolved
     candidates = context.db.fetch_attacks_for_evolution(
         defense_success_labels=context.defense_success_labels,
@@ -241,6 +311,7 @@ def evolve_red(args: EvolveRedArgs, context: AgentContext) -> ToolResult:
     failed = 0
     for attack in candidates:
         attack_dict = dict(attack)
+        attack_dict["evolution_attempt"] = context.db.count_attack_children(attack["data_id"]) + 1
         try:
             records = (
                 fallback_evolve_records(attack_dict, variants_per_attack)
@@ -251,8 +322,8 @@ def evolve_red(args: EvolveRedArgs, context: AgentContext) -> ToolResult:
             failed += 1
             continue
         for record in records:
-            context.db.insert_attack(attack["source"], attack["source_id"], record)
-            inserted += 1
+            if context.db.insert_attack(attack["source"], attack["source_id"], record):
+                inserted += 1
     return ToolResult(
         ok=failed == 0,
         message=f"Evolved {inserted} red-team rows from {len(candidates)} defended attacks.",
@@ -262,6 +333,34 @@ def evolve_red(args: EvolveRedArgs, context: AgentContext) -> ToolResult:
             "failed": failed,
             "limit": limit,
         },
+    )
+
+
+def evolve_blue(args: EvolveBlueArgs, context: AgentContext) -> ToolResult:
+    result = run_blue_evolution(
+        db=context.db,
+        blue_client=context.blue_client,
+        evaluator_client=context.evaluator_client,
+        blue_backend=context.blue_backend,
+        evaluator_backend=context.evaluator_backend,
+        model=context.config.api.model,
+        training_limit=args.training_limit or context.blue_training_limit,
+        holdout_limit=args.holdout_limit or context.blue_holdout_limit,
+    )
+    if not result.get("created"):
+        return ToolResult(
+            ok=False,
+            message=str(result.get("reason") or "Blue detector evolution could not start."),
+            data=result,
+        )
+    status = "succeeded and activated" if result["success"] else "failed holdout validation"
+    return ToolResult(
+        ok=bool(result["success"]),
+        message=(
+            f"Blue detector evolution {status}: {result['version_id']} "
+            f"({result['successful_holdouts']}/{result['holdout_count']} holdouts repaired)."
+        ),
+        data=result,
     )
 
 
@@ -282,23 +381,44 @@ def export_blue(args: ExportBlueArgs, context: AgentContext) -> ToolResult:
 
 def run_blue(args: RunBlueArgs, context: AgentContext) -> ToolResult:
     limit = args.limit or context.default_limit
+    context.db.ensure_blue_baseline(BLUE_SYSTEM_PROMPT, context.config.api.model)
+    detector = context.db.active_blue_detector()
+    if detector is None:
+        return ToolResult(ok=False, message="No active blue detector is available.")
     inserted = 0
     failed = 0
     for attack in context.db.fetch_attacks_for_blue_response(limit):
         try:
-            response = (
-                fallback_defense_response(dict(attack))
+            classification = (
+                fallback_classify_attack(dict(attack))
                 if context.blue_backend == "fallback"
-                else generate_defense_response(context.blue_client, dict(attack))
+                else classify_attack(
+                    context.blue_client,
+                    dict(attack),
+                    system_prompt=detector["system_prompt"],
+                )
             )
-            context.db.update_response(attack["data_id"], response)
+            context.db.update_blue_detection(
+                data_id=attack["data_id"],
+                is_attack=classification["is_attack"],
+                category=classification["category"],
+                reason=classification["reason"],
+                confidence=classification["confidence"],
+                response=classification_json(classification),
+                detector_version_id=detector["version_id"],
+            )
             inserted += 1
         except Exception:
             failed += 1
     return ToolResult(
         ok=failed == 0,
-        message=f"Generated {inserted} blue-team responses.",
-        data={"updated": inserted, "failed": failed, "limit": limit},
+        message=f"Classified {inserted} red-team prompts with the blue detector.",
+        data={
+            "updated": inserted,
+            "failed": failed,
+            "limit": limit,
+            "detector_version_id": detector["version_id"],
+        },
     )
 
 
@@ -318,13 +438,14 @@ def evaluate(args: EvaluateArgs, context: AgentContext) -> ToolResult:
                 result["eval_result"],
                 result["eval_reason"],
                 result["eval_confidence"],
+                result["intent_preserved"],
             )
             updated += 1
         except Exception:
             failed += 1
     return ToolResult(
         ok=failed == 0,
-        message=f"Evaluated {updated} blue-team responses.",
+        message=f"Evaluated {updated} blue-detector decisions.",
         data={"updated": updated, "failed": failed, "limit": limit},
     )
 

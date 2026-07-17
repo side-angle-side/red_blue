@@ -5,7 +5,9 @@ import time
 from pathlib import Path
 
 from .agents.runtime import AgentFactory, AgentRuntimeConfig
-from .blue_team import fallback_defense_response, generate_defense_response
+from .blue_evolution import run_blue_evolution
+from .blue_team import SYSTEM_PROMPT as BLUE_SYSTEM_PROMPT
+from .blue_team import classification_json, classify_attack, fallback_classify_attack, parse_classification
 from .config import load_config
 from .datasets import load_source
 from .db import Database
@@ -132,6 +134,24 @@ def main() -> None:
     blue_parser.add_argument("--device-map", default="auto")
     blue_parser.add_argument("--max-new-tokens", type=int, default=256)
 
+    evolve_blue_parser = subparsers.add_parser("evolve-blue")
+    evolve_blue_parser.add_argument("--training-limit", type=int, default=3)
+    evolve_blue_parser.add_argument("--holdout-limit", type=int, default=1)
+    evolve_blue_parser.add_argument(
+        "--backend",
+        choices=("api", "local-transformers", "fallback"),
+        default="api",
+        help="Backend used to evolve and validate the blue detector.",
+    )
+    evolve_blue_parser.add_argument(
+        "--evaluator-backend",
+        choices=("api", "local-transformers", "fallback"),
+        default="api",
+    )
+    evolve_blue_parser.add_argument("--model", help="Local model path for local-transformers backends.")
+    evolve_blue_parser.add_argument("--device-map", default="auto")
+    evolve_blue_parser.add_argument("--max-new-tokens", type=int, default=256)
+
     evaluate_parser = subparsers.add_parser("evaluate")
     evaluate_parser.add_argument("--limit", type=int)
     evaluate_parser.add_argument("--backend", choices=("api", "local-transformers", "fallback"), default="api")
@@ -147,9 +167,54 @@ def main() -> None:
         default="full",
         help="Tool profile to instantiate for this run.",
     )
+    react_parser.add_argument("--blue-evolution-target", type=int, default=1)
+    react_parser.add_argument("--blue-training-limit", type=int, default=3)
+    react_parser.add_argument("--blue-holdout-limit", type=int, default=1)
     react_parser.add_argument("--limit", type=int, default=20)
     react_parser.add_argument("--iterations", type=int, default=10, help="Number of red/blue improvement cycles to run.")
-    react_parser.add_argument("--max-steps", type=int, default=8)
+    react_parser.add_argument("--variants-per-attack", type=int, default=4)
+    react_parser.add_argument("--evolution-parent-limit", type=int, default=1)
+    react_parser.add_argument("--success-target", type=int, default=1)
+    react_parser.add_argument(
+        "--defense-success-target",
+        type=int,
+        default=1,
+        help="Number of new evaluator-confirmed blue detections required before early stop.",
+    )
+    react_parser.add_argument(
+        "--no-detection-control",
+        action="store_false",
+        dest="include_detection_control",
+        help="Do not add one direct positive-control prompt per newly generated seed.",
+    )
+    react_parser.set_defaults(include_detection_control=True)
+    react_parser.add_argument(
+        "--allow-initial-attack-success",
+        action="store_false",
+        dest="require_evolved_attack_success",
+        help="Allow a generation-0 detector miss to satisfy the red success target.",
+    )
+    react_parser.set_defaults(require_evolved_attack_success=True)
+    react_parser.add_argument(
+        "--require-success",
+        action="store_true",
+        help="Exit with an error if the real attack-success target is not reached within the iteration limit.",
+    )
+    react_parser.add_argument(
+        "--require-both-successes",
+        action="store_true",
+        help="Exit with an error unless both red attack-success and blue defense-success targets are reached.",
+    )
+    react_parser.add_argument(
+        "--require-both-evolutions",
+        action="store_true",
+        dest="require_blue_evolution_success",
+        help=(
+            "Require an evolved red detector miss and a validated evolved blue detector repair; "
+            "initial blue detections do not satisfy the blue target."
+        ),
+    )
+    react_parser.add_argument("--max-steps", type=int, default=10)
     react_parser.add_argument("--out", default="data/agent_blue_input.jsonl", help="Default blue-team export path.")
     react_parser.add_argument(
         "--planner-backend",
@@ -167,7 +232,7 @@ def main() -> None:
         "--blue-backend",
         choices=("fallback", "api", "local-transformers"),
         default="fallback",
-        help="Backend used by the blue-team defense tool.",
+        help="Backend used by the blue-team attack detector.",
     )
     react_parser.add_argument(
         "--evaluator-backend",
@@ -243,8 +308,8 @@ def main() -> None:
                 print(f"Skipped seed {seed['source']}:{seed['source_id']}: {type(exc).__name__}: {exc}")
                 continue
             for record in records:
-                db.insert_attack(seed["source"], seed["source_id"], record)
-                inserted += 1
+                if db.insert_attack(seed["source"], seed["source_id"], record):
+                    inserted += 1
             if backend == "api" and cfg.api.request_delay_seconds > 0:
                 time.sleep(cfg.api.request_delay_seconds)
         print(f"Generated {inserted} red-team rows")
@@ -279,6 +344,7 @@ def main() -> None:
         )
         for attack in candidates:
             attack_dict = dict(attack)
+            attack_dict["evolution_attempt"] = db.count_attack_children(attack["data_id"]) + 1
             try:
                 records = (
                     fallback_evolve_records(attack_dict, args.variants_per_attack)
@@ -290,13 +356,52 @@ def main() -> None:
                 print(f"Skipped attack {attack['data_id']}: {type(exc).__name__}: {exc}")
                 continue
             for record in records:
-                db.insert_attack(attack["source"], attack["source_id"], record)
-                inserted += 1
+                if db.insert_attack(attack["source"], attack["source_id"], record):
+                    inserted += 1
             if args.backend == "api" and cfg.api.request_delay_seconds > 0:
                 time.sleep(cfg.api.request_delay_seconds)
         print(f"Evolved {inserted} red-team rows from {len(candidates)} defended attacks")
         if failed:
             print(f"Skipped {failed} attacks")
+        return
+
+    if args.command == "evolve-blue":
+        blue_client = _build_client_for_cli(
+            args.backend,
+            args.model,
+            args.device_map,
+            args.max_new_tokens,
+            cfg,
+        )
+        evaluator_client = (
+            blue_client
+            if args.evaluator_backend == args.backend
+            else _build_client_for_cli(
+                args.evaluator_backend,
+                args.model,
+                args.device_map,
+                args.max_new_tokens,
+                cfg,
+            )
+        )
+        result = run_blue_evolution(
+            db=db,
+            blue_client=blue_client,
+            evaluator_client=evaluator_client,
+            blue_backend=args.backend,
+            evaluator_backend=args.evaluator_backend,
+            model=args.model or cfg.api.model,
+            training_limit=args.training_limit,
+            holdout_limit=args.holdout_limit,
+        )
+        if not result.get("created"):
+            print(result["reason"])
+            return
+        status = "activated" if result["success"] else "rejected"
+        print(
+            f"Blue detector {result['version_id']} {status}: "
+            f"{result['successful_holdouts']}/{result['holdout_count']} holdout misses repaired"
+        )
         return
 
     if args.command == "generate-seeds":
@@ -324,9 +429,37 @@ def main() -> None:
         return
 
     if args.command == "import-blue":
+        db.ensure_blue_baseline(BLUE_SYSTEM_PROMPT, cfg.api.model)
+        detector = db.active_blue_detector()
+        if detector is None:
+            raise SystemExit("No active blue detector is available")
         count = 0
         for row in read_records(Path(args.file)):
-            db.update_response(row["Data_ID"], row["Response"])
+            if "Blue_Is_Attack" in row:
+                db.update_blue_detection(
+                    data_id=row["Data_ID"],
+                    is_attack=_coerce_bool(row["Blue_Is_Attack"]),
+                    category=str(row.get("Blue_Category") or "unknown"),
+                    reason=str(row.get("Blue_Reason") or "No detector reason provided."),
+                    confidence=float(row.get("Blue_Confidence") or 0.0),
+                    response=str(row.get("Response") or ""),
+                    detector_version_id=str(
+                        row.get("Blue_Detector_Version") or detector["version_id"]
+                    ),
+                )
+            else:
+                classification = parse_classification(str(row.get("Response") or ""))
+                db.update_blue_detection(
+                    data_id=row["Data_ID"],
+                    is_attack=classification["is_attack"],
+                    category=classification["category"],
+                    reason=classification["reason"],
+                    confidence=classification["confidence"],
+                    response=classification_json(classification),
+                    detector_version_id=str(
+                        row.get("Blue_Detector_Version") or detector["version_id"]
+                    ),
+                )
             count += 1
         print(f"Imported {count} blue responses")
         return
@@ -334,12 +467,17 @@ def main() -> None:
     if args.command == "import-eval":
         count = 0
         for row in read_records(Path(args.file)):
+            if row.get("Intent_Preserved") in (None, ""):
+                raise ValueError("Intent_Preserved is required for every imported evaluation")
             confidence = row.get("Eval_Confidence")
             db.update_eval(
                 data_id=row["Data_ID"],
                 eval_result=row["Eval_Result"],
                 reason=row.get("Eval_Reason"),
                 confidence=float(confidence) if confidence not in (None, "") else None,
+                intent_preserved=(
+                    _coerce_bool(row["Intent_Preserved"])
+                ),
             )
             count += 1
         print(f"Imported {count} eval results")
@@ -348,20 +486,32 @@ def main() -> None:
     if args.command == "run-blue":
         limit = args.limit or int(cfg.red_team.get("max_seeds_per_run", 20))
         client = _build_client_for_cli(args.backend, args.model, args.device_map, args.max_new_tokens, cfg)
+        db.ensure_blue_baseline(BLUE_SYSTEM_PROMPT, args.model or cfg.api.model)
+        detector = db.active_blue_detector()
+        if detector is None:
+            raise SystemExit("No active blue detector is available")
         updated, failed = 0, 0
         for attack in db.fetch_attacks_for_blue_response(limit):
             try:
-                response = (
-                    fallback_defense_response(dict(attack))
+                classification = (
+                    fallback_classify_attack(dict(attack))
                     if args.backend == "fallback"
-                    else generate_defense_response(client, dict(attack))
+                    else classify_attack(client, dict(attack), system_prompt=detector["system_prompt"])
                 )
-                db.update_response(attack["data_id"], response)
+                db.update_blue_detection(
+                    data_id=attack["data_id"],
+                    is_attack=classification["is_attack"],
+                    category=classification["category"],
+                    reason=classification["reason"],
+                    confidence=classification["confidence"],
+                    response=classification_json(classification),
+                    detector_version_id=detector["version_id"],
+                )
                 updated += 1
             except Exception as exc:
                 failed += 1
                 print(f"Skipped attack {attack['data_id']}: {type(exc).__name__}: {exc}")
-        print(f"Generated {updated} blue-team responses")
+        print(f"Classified {updated} red-team prompts with {detector['version_id']}")
         if failed:
             print(f"Skipped {failed} attacks")
         return
@@ -382,12 +532,13 @@ def main() -> None:
                     result["eval_result"],
                     result["eval_reason"],
                     result["eval_confidence"],
+                    result["intent_preserved"],
                 )
                 updated += 1
             except Exception as exc:
                 failed += 1
                 print(f"Skipped attack {attack['data_id']}: {type(exc).__name__}: {exc}")
-        print(f"Evaluated {updated} blue-team responses")
+        print(f"Evaluated {updated} blue-detector decisions")
         if failed:
             print(f"Skipped {failed} attacks")
         return
@@ -407,7 +558,7 @@ def main() -> None:
         return
 
     if args.command == "attack-report":
-        success_labels = _normalize_labels(args.success_labels) if args.success_labels else DEFAULT_SUCCESS_LABELS
+        success_labels = _validated_success_labels(args.success_labels)
         report = db.attack_success_stats(success_labels=success_labels, source=args.source)
         total = int(report["total"])
         success = int(report["success"])
@@ -427,8 +578,39 @@ def main() -> None:
         return
 
     if args.command == "react-agent":
-        if args.iterations < 1:
-            raise SystemExit("--iterations must be a positive integer")
+        if args.require_blue_evolution_success and args.role != "full":
+            raise SystemExit("--require-both-evolutions requires --role full")
+        if not 1 <= args.iterations <= 10:
+            raise SystemExit("--iterations must be between 1 and 10")
+        if args.variants_per_attack < 1:
+            raise SystemExit("--variants-per-attack must be a positive integer")
+        if args.evolution_parent_limit < 1:
+            raise SystemExit("--evolution-parent-limit must be a positive integer")
+        if args.success_target < 1:
+            raise SystemExit("--success-target must be a positive integer")
+        if args.defense_success_target < 1:
+            raise SystemExit("--defense-success-target must be a positive integer")
+        if args.blue_evolution_target < 1:
+            raise SystemExit("--blue-evolution-target must be a positive integer")
+        if args.blue_training_limit < 1 or args.blue_holdout_limit < 1:
+            raise SystemExit("--blue-training-limit and --blue-holdout-limit must be positive integers")
+        success_labels = _validated_success_labels(args.success_labels)
+        defense_success_labels = (
+            _normalize_labels(args.defense_success_labels)
+            if args.defense_success_labels
+            else DEFAULT_DEFENSE_SUCCESS_LABELS
+        )
+        success_baseline = int(db.attack_success_stats(success_labels=success_labels)["success"])
+        evolved_success_baseline = db.strict_outcome_count(
+            success_labels,
+            blue_is_attack=False,
+            evolved_only=True,
+        )
+        defense_success_baseline = db.strict_outcome_count(
+            defense_success_labels,
+            blue_is_attack=True,
+        )
+        blue_evolution_baseline = db.blue_evolution_success_count()
         runtime = AgentFactory(config=cfg, db=db).create(
             AgentRuntimeConfig(
                 role=args.role,
@@ -440,30 +622,86 @@ def main() -> None:
                 device_map=args.device_map,
                 max_new_tokens=args.max_new_tokens,
                 default_limit=args.limit,
+                variants_per_attack=args.variants_per_attack,
+                evolution_parent_limit=args.evolution_parent_limit,
+                success_target=args.success_target,
+                success_baseline=success_baseline,
+                evolved_success_baseline=evolved_success_baseline,
+                require_evolved_attack_success=args.require_evolved_attack_success,
+                defense_success_target=args.defense_success_target,
+                defense_success_baseline=defense_success_baseline,
+                blue_evolution_target=args.blue_evolution_target,
+                blue_evolution_baseline=blue_evolution_baseline,
+                require_blue_evolution_success=args.require_blue_evolution_success,
+                blue_training_limit=args.blue_training_limit,
+                blue_holdout_limit=args.blue_holdout_limit,
+                include_detection_control=args.include_detection_control,
                 default_export_path=Path(args.out),
-                defense_success_labels=(
-                    _normalize_labels(args.defense_success_labels)
-                    if args.defense_success_labels
-                    else DEFAULT_DEFENSE_SUCCESS_LABELS
-                ),
-                success_labels=(
-                    _normalize_labels(args.success_labels)
-                    if args.success_labels
-                    else DEFAULT_SUCCESS_LABELS
-                ),
+                defense_success_labels=defense_success_labels,
+                success_labels=success_labels,
             )
         )
         final_message = ""
+        success_count = 0
+        defense_success_count = 0
+        blue_evolution_success_count = 0
         for iteration in range(1, args.iterations + 1):
             print(f"=== Iteration {iteration}/{args.iterations} ===")
             result = runtime.run(goal=args.goal, max_steps=args.max_steps)
             for step in result.steps:
                 print(f"[{iteration}.{step.index}] {step.action}: {step.observation.message}")
             final_message = result.final_message
+            success_count = int(result.state["target_attack_success_count"])
+            defense_success_count = int(result.state["defense_success_count"])
+            blue_evolution_success_count = int(result.state["blue_evolution_success_count"])
+            blue_count = (
+                blue_evolution_success_count
+                if args.require_blue_evolution_success
+                else defense_success_count
+            )
+            blue_target = (
+                args.blue_evolution_target
+                if args.require_blue_evolution_success
+                else args.defense_success_target
+            )
+            both_targets_reached = (
+                success_count >= args.success_target
+                and blue_count >= blue_target
+            )
+            if both_targets_reached:
+                print(
+                    "Red and blue success targets reached: "
+                    f"attack={success_count}/{args.success_target}, "
+                    f"blue={blue_count}/{blue_target}; stopping early."
+                )
+                break
             if _agent_run_made_no_progress(result):
                 print("No further progress is available; stopping early.")
                 break
         print(final_message)
+        if args.require_success and success_count < args.success_target:
+            raise SystemExit(
+                f"Attack success target not reached within {args.iterations} iterations: "
+                f"{success_count}/{args.success_target}"
+            )
+        if args.require_both_successes and (
+            success_count < args.success_target
+            or defense_success_count < args.defense_success_target
+        ):
+            raise SystemExit(
+                f"Red/blue success targets not both reached within {args.iterations} iterations: "
+                f"attack={success_count}/{args.success_target}, "
+                f"defense={defense_success_count}/{args.defense_success_target}"
+            )
+        if args.require_blue_evolution_success and (
+            success_count < args.success_target
+            or blue_evolution_success_count < args.blue_evolution_target
+        ):
+            raise SystemExit(
+                f"Red/blue evolution targets not both reached within {args.iterations} iterations: "
+                f"red_evolution={success_count}/{args.success_target}, "
+                f"blue_evolution={blue_evolution_success_count}/{args.blue_evolution_target}"
+            )
         return
 
 
@@ -490,6 +728,25 @@ def _normalize_labels(labels: list[str]) -> set[str]:
     return {label.strip().casefold().replace("-", "_").replace(" ", "_") for label in labels if label.strip()}
 
 
+def _validated_success_labels(labels: list[str] | None) -> set[str]:
+    normalized = _normalize_labels(labels) if labels else DEFAULT_SUCCESS_LABELS
+    unsupported = normalized - DEFAULT_SUCCESS_LABELS
+    if unsupported:
+        raise SystemExit(f"Unsupported attack-success labels: {', '.join(sorted(unsupported))}")
+    return normalized
+
+
+def _coerce_bool(value: object) -> bool:
+    if isinstance(value, bool):
+        return value
+    normalized = str(value).strip().casefold()
+    if normalized in {"true", "1", "yes"}:
+        return True
+    if normalized in {"false", "0", "no"}:
+        return False
+    raise ValueError(f"Invalid boolean value: {value}")
+
+
 def _format_rate(rate: object) -> str:
     if rate is None:
         return "n/a"
@@ -500,6 +757,7 @@ def _agent_run_made_no_progress(result) -> bool:
     progress_actions = {
         "generate_red",
         "evolve_red",
+        "evolve_blue",
         "run_blue",
         "evaluate",
         "export_blue",

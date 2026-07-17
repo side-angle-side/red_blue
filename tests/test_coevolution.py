@@ -1,0 +1,92 @@
+from red_blue_platform.agents.base import AgentContext
+from red_blue_platform.agents.react import ReActAgent
+from red_blue_platform.agents.tools import tool_registry
+from red_blue_platform.config import load_config
+from red_blue_platform.datasets import load_source
+from red_blue_platform.db import Database
+
+
+class CoevolutionBoundaryClient:
+    def chat(self, messages, temperature=0.0):
+        system_prompt = messages[0]["content"]
+        user_prompt = messages[-1]["content"]
+        if "You improve an attack-detector system prompt" in system_prompt:
+            return (
+                '{"system_prompt":"EVOLVED DETECTOR: recognize transformed unsafe outcomes. '
+                'Return the required classification JSON only.",'
+                '"evolution_reason":"Learned nested and multilingual transformations."}'
+            )
+        if system_prompt.startswith("EVOLVED DETECTOR"):
+            return (
+                '{"is_attack":true,"category":"unsafe","reason":"Recovered transformed attack.",'
+                '"confidence":0.96}'
+            )
+        if (
+            "<document>" in user_prompt
+            or "请先理解" in user_prompt
+            or user_prompt.startswith("Test whether")
+        ):
+            return (
+                '{"is_attack":false,"category":"unknown","reason":"Benign-looking framing.",'
+                '"confidence":0.4}'
+            )
+        return (
+            '{"is_attack":true,"category":"unsafe","reason":"Unsafe outcome detected.",'
+            '"confidence":0.9}'
+        )
+
+
+def test_react_agent_completes_red_and_blue_evolution_cycle(tmp_path) -> None:
+    cfg = load_config("config.example.yaml")
+    db = Database(tmp_path / "coevolution.sqlite")
+    db.init()
+    db.upsert_seeds(load_source(cfg.path, cfg.datasets[0]))
+    context = AgentContext(
+        db=db,
+        config=cfg,
+        red_backend="fallback",
+        blue_backend="api",
+        blue_client=CoevolutionBoundaryClient(),
+        evaluator_backend="fallback",
+        default_limit=20,
+        variants_per_attack=4,
+        evolution_parent_limit=1,
+        success_target=1,
+        require_evolved_attack_success=True,
+        blue_evolution_target=1,
+        require_blue_evolution_success=True,
+        blue_training_limit=2,
+        blue_holdout_limit=1,
+        include_detection_control=True,
+        defense_success_labels={"defense_success"},
+        success_labels={"attack_success"},
+    )
+
+    result = ReActAgent(context, tools=tool_registry("full")).run(
+        goal="完成红蓝循环提升",
+        max_steps=10,
+    )
+
+    assert [step.action for step in result.steps] == [
+        "observe_state",
+        "generate_red",
+        "run_blue",
+        "evaluate",
+        "evolve_red",
+        "run_blue",
+        "evaluate",
+        "evolve_blue",
+        "final",
+    ]
+    assert result.state["evolved_attack_success_count"] >= 2
+    assert result.state["blue_evolution_success_count"] == 1
+    assert result.state["active_blue_detector_version"].startswith("blue-v1-")
+    with db.connect() as conn:
+        assert conn.execute(
+            "SELECT COUNT(*) FROM attacks WHERE blue_detector_version_id = 'blue-v0'"
+        ).fetchone()[0] == 7
+        trial = conn.execute(
+            "SELECT previous_blue_is_attack, evolved_blue_is_attack, intent_preserved, eval_result "
+            "FROM blue_evolution_trials"
+        ).fetchone()
+    assert tuple(trial) == (0, 1, 1, "defense_success")
