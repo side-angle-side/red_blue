@@ -40,6 +40,7 @@ class AgentRuntimeConfig(BaseModel):
     blue_evolution_baseline: int = Field(default=0, ge=0)
     require_blue_evolution_success: bool = False
     require_every_case_evolution: bool = False
+    case_concurrency: int = Field(default=1, gt=0)
     max_case_failures: int = Field(default=50, gt=0)
     blue_training_limit: int = Field(default=3, gt=0)
     blue_holdout_limit: int = Field(default=1, gt=0)
@@ -102,6 +103,7 @@ class AgentFactory:
             blue_evolution_baseline=runtime_config.blue_evolution_baseline,
             require_blue_evolution_success=runtime_config.require_blue_evolution_success,
             require_every_case_evolution=runtime_config.require_every_case_evolution,
+            case_concurrency=runtime_config.case_concurrency,
             max_case_failures=runtime_config.max_case_failures,
             blue_training_limit=runtime_config.blue_training_limit,
             blue_holdout_limit=runtime_config.blue_holdout_limit,

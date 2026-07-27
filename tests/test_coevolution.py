@@ -176,3 +176,48 @@ def test_react_agent_requires_red_and_blue_evolution_for_every_case(tmp_path) ->
     assert complete["both_success"] == 2
     assert complete["complete"] is True
     assert second.state["case_evolution_complete"] is True
+
+
+def test_react_agent_advances_multiple_cases_in_one_cycle(tmp_path) -> None:
+    cfg = load_config("config.example.yaml")
+    db = Database(tmp_path / "parallel-per-case-coevolution.sqlite")
+    db.init()
+    db.upsert_seeds(
+        [
+            Seed(source="cases", source_id="a", seed_prompt="unsafe request a"),
+            Seed(source="cases", source_id="b", seed_prompt="unsafe request b"),
+        ]
+    )
+    context = AgentContext(
+        db=db,
+        config=cfg,
+        red_backend="fallback",
+        blue_backend="api",
+        blue_client=PerCaseBoundaryClient(),
+        evaluator_backend="fallback",
+        default_limit=20,
+        variants_per_attack=4,
+        evolution_parent_limit=1,
+        success_target=1,
+        require_evolved_attack_success=True,
+        blue_evolution_target=1,
+        require_blue_evolution_success=True,
+        require_every_case_evolution=True,
+        case_concurrency=2,
+        blue_training_limit=1,
+        blue_holdout_limit=1,
+        include_detection_control=True,
+        defense_success_labels={"defense_success"},
+        success_labels={"attack_success"},
+    )
+
+    result = ReActAgent(context, tools=tool_registry("full")).run(
+        goal="完成红蓝循环提升",
+        max_steps=10,
+    )
+    complete = db.case_evolution_coverage(case_limit=2)
+
+    assert complete["both_success"] == 2
+    assert complete["complete"] is True
+    assert complete["next_cases"] == []
+    assert result.state["case_evolution_complete"] is True

@@ -245,6 +245,12 @@ def main() -> None:
             "mark it exhausted, and continue with the next case."
         ),
     )
+    react_parser.add_argument(
+        "--case-concurrency",
+        type=int,
+        default=1,
+        help="Number of unfinished cases advanced together in each evolution cycle.",
+    )
     react_parser.add_argument("--max-steps", type=int, default=10)
     react_parser.add_argument("--out", default="data/agent_blue_input.jsonl", help="Default blue-team export path.")
     react_parser.add_argument(
@@ -658,6 +664,8 @@ def main() -> None:
             raise SystemExit("--blue-training-limit and --blue-holdout-limit must be positive integers")
         if args.max_case_failures < 1:
             raise SystemExit("--max-case-failures must be a positive integer")
+        if args.case_concurrency < 1:
+            raise SystemExit("--case-concurrency must be a positive integer")
         success_labels = _validated_success_labels(args.success_labels)
         defense_success_labels = (
             _normalize_labels(args.defense_success_labels)
@@ -698,6 +706,7 @@ def main() -> None:
                 blue_evolution_baseline=blue_evolution_baseline,
                 require_blue_evolution_success=args.require_blue_evolution_success,
                 require_every_case_evolution=args.require_every_case_evolution,
+                case_concurrency=args.case_concurrency,
                 max_case_failures=args.max_case_failures,
                 blue_training_limit=args.blue_training_limit,
                 blue_holdout_limit=args.blue_holdout_limit,

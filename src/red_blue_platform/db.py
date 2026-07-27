@@ -91,9 +91,10 @@ class Database:
         self.path.parent.mkdir(parents=True, exist_ok=True)
 
     def connect(self) -> sqlite3.Connection:
-        conn = sqlite3.connect(self.path)
+        conn = sqlite3.connect(self.path, timeout=30)
         conn.row_factory = sqlite3.Row
         conn.execute("PRAGMA foreign_keys = ON")
+        conn.execute("PRAGMA busy_timeout = 30000")
         return conn
 
     def init(self) -> None:
@@ -409,6 +410,13 @@ class Database:
                 """
             ).fetchone()
 
+    def blue_detector_version(self, version_id: str) -> sqlite3.Row | None:
+        with self.connect() as conn:
+            return conn.execute(
+                "SELECT * FROM blue_detector_versions WHERE version_id = ?",
+                (version_id,),
+            ).fetchone()
+
     def insert_blue_detector_version(
         self,
         version_id: str,
@@ -567,8 +575,11 @@ class Database:
         self,
         incomplete_limit: int = 20,
         max_case_failures: int | None = None,
+        case_limit: int = 1,
     ) -> dict[str, object]:
         """Return strict red/blue evolution coverage grouped by imported seed."""
+        if case_limit < 1:
+            raise ValueError("case_limit must be positive")
         with self.connect() as conn:
             rows = conn.execute(
                 """
@@ -647,6 +658,7 @@ class Database:
             for row in rows
             if not (row["red_success"] and row["blue_success"])
         ]
+        actionable = [row for row in incomplete if not row["exhausted"]]
         return {
             "total": total,
             "red_success": red_success_count,
@@ -657,10 +669,8 @@ class Database:
                 total > 0
                 and blue_success_count + exhausted_count == total
             ),
-            "next_case": next(
-                (row for row in incomplete if not row["exhausted"]),
-                None,
-            ),
+            "next_case": actionable[0] if actionable else None,
+            "next_cases": actionable[:case_limit],
             "incomplete": incomplete[:incomplete_limit],
             "incomplete_count": len(incomplete),
             "exhausted_count": exhausted_count,

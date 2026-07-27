@@ -100,13 +100,18 @@ def run_blue_evolution(
     holdout_limit: int = 1,
     target_case: tuple[str, str] | None = None,
     include_historical_failures: bool = False,
+    parent_version_id: str | None = None,
 ) -> dict[str, Any]:
     if training_limit < 1 or holdout_limit < 1:
         raise ValueError("training_limit and holdout_limit must be positive")
     db.ensure_blue_baseline(SYSTEM_PROMPT, model)
-    parent = db.active_blue_detector()
+    parent = (
+        db.blue_detector_version(parent_version_id)
+        if parent_version_id is not None
+        else db.active_blue_detector()
+    )
     if parent is None:
-        raise RuntimeError("No active blue detector is available")
+        raise RuntimeError("The requested blue detector parent is not available")
 
     training, holdouts, readiness = select_blue_evolution_split(
         db,

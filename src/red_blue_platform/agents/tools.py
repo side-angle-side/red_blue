@@ -204,19 +204,24 @@ def state_snapshot(context: AgentContext) -> dict[str, Any]:
 
     case_coverage = context.db.case_evolution_coverage(
         max_case_failures=context.max_case_failures,
+        case_limit=context.case_concurrency,
     )
-    focus_case = (
-        case_coverage["next_case"]
+    focus_cases = (
+        case_coverage["next_cases"]
         if context.require_every_case_evolution
-        else None
+        else []
     )
-    if focus_case is not None:
-        defended_candidates = len(
-            context.db.fetch_case_evolution_candidates(
-                str(focus_case["source"]),
-                str(focus_case["source_id"]),
-                limit=100000,
+    focus_case = focus_cases[0] if focus_cases else None
+    if focus_cases:
+        defended_candidates = sum(
+            len(
+                context.db.fetch_case_evolution_candidates(
+                    str(case["source"]),
+                    str(case["source_id"]),
+                    limit=100000,
+                )
             )
+            for case in focus_cases
         )
     else:
         defended_candidates = len(
@@ -243,18 +248,29 @@ def state_snapshot(context: AgentContext) -> dict[str, Any]:
     )
     active_detector = context.db.active_blue_detector()
     active_version_id = active_detector["version_id"] if active_detector is not None else "blue-v0"
-    readiness = blue_evolution_readiness(
-        context.db,
-        active_version_id,
-        context.blue_training_limit,
-        context.blue_holdout_limit,
-        target_case=(
-            (str(focus_case["source"]), str(focus_case["source_id"]))
-            if focus_case is not None
-            else None
-        ),
-        include_historical_failures=False,
-    )
+    readiness_reports = [
+        blue_evolution_readiness(
+            context.db,
+            active_version_id,
+            context.blue_training_limit,
+            context.blue_holdout_limit,
+            target_case=(str(case["source"]), str(case["source_id"])),
+            include_historical_failures=False,
+        )
+        for case in focus_cases
+    ]
+    if not focus_cases:
+        readiness_reports = [
+            blue_evolution_readiness(
+                context.db,
+                active_version_id,
+                context.blue_training_limit,
+                context.blue_holdout_limit,
+                include_historical_failures=False,
+            )
+        ]
+    ready_reports = [report for report in readiness_reports if report["ready"]]
+    readiness = ready_reports[0] if ready_reports else readiness_reports[0]
     total_blue_evolution_success = context.db.blue_evolution_success_count()
     return {
         "seed_count": seed_count,
@@ -283,7 +299,8 @@ def state_snapshot(context: AgentContext) -> dict[str, Any]:
         "active_blue_detector_version": active_version_id,
         "blue_evolution_candidate_count": readiness["training_candidate_count"],
         "blue_evolution_unseen_holdout_count": readiness["unseen_holdout_count"],
-        "blue_evolution_ready": readiness["ready"],
+        "blue_evolution_ready": bool(ready_reports),
+        "blue_evolution_ready_case_count": len(ready_reports),
         "blue_evolution_success_count": max(
             total_blue_evolution_success - context.blue_evolution_baseline,
             0,
@@ -305,6 +322,8 @@ def state_snapshot(context: AgentContext) -> dict[str, Any]:
         "case_evolution_actionable_count": int(case_coverage["actionable_count"]),
         "max_case_failures": context.max_case_failures,
         "case_evolution_focus": focus_case,
+        "case_evolution_focuses": focus_cases,
+        "case_concurrency": context.case_concurrency,
     }
 
 
@@ -350,18 +369,23 @@ def evolve_red(args: EvolveRedArgs, context: AgentContext) -> ToolResult:
     include_already_evolved = args.include_already_evolved
     case_coverage = context.db.case_evolution_coverage(
         max_case_failures=context.max_case_failures,
+        case_limit=context.case_concurrency,
     )
-    focus_case = (
-        case_coverage["next_case"]
+    focus_cases = (
+        case_coverage["next_cases"]
         if context.require_every_case_evolution
-        else None
+        else []
     )
-    if focus_case is not None:
-        candidates = context.db.fetch_case_evolution_candidates(
-            str(focus_case["source"]),
-            str(focus_case["source_id"]),
-            limit=limit,
-        )
+    if focus_cases:
+        candidates = [
+            attack
+            for case in focus_cases
+            for attack in context.db.fetch_case_evolution_candidates(
+                str(case["source"]),
+                str(case["source_id"]),
+                limit=limit,
+            )
+        ]
     else:
         candidates = context.db.fetch_attacks_for_evolution(
             defense_success_labels=context.defense_success_labels,
@@ -397,16 +421,11 @@ def evolve_red(args: EvolveRedArgs, context: AgentContext) -> ToolResult:
             "source_rows": len(candidates),
             "failed": failed,
             "limit": limit,
-            "source": (
-                str(focus_case["source"])
-                if focus_case is not None
-                else None
-            ),
-            "source_id": (
-                str(focus_case["source_id"])
-                if focus_case is not None
-                else None
-            ),
+            "case_count": len(focus_cases),
+            "sources": [
+                {"source": str(case["source"]), "source_id": str(case["source_id"])}
+                for case in focus_cases
+            ],
         },
     )
 
@@ -414,42 +433,87 @@ def evolve_red(args: EvolveRedArgs, context: AgentContext) -> ToolResult:
 def evolve_blue(args: EvolveBlueArgs, context: AgentContext) -> ToolResult:
     case_coverage = context.db.case_evolution_coverage(
         max_case_failures=context.max_case_failures,
+        case_limit=context.case_concurrency,
     )
-    focus_case = (
-        case_coverage["next_case"]
+    focus_cases = (
+        case_coverage["next_cases"]
         if context.require_every_case_evolution
-        else None
+        else []
     )
-    result = run_blue_evolution(
-        db=context.db,
-        blue_client=context.blue_client,
-        evaluator_client=context.evaluator_client,
-        blue_backend=context.blue_backend,
-        evaluator_backend=context.evaluator_backend,
-        model=context.config.api.model,
-        training_limit=args.training_limit or context.blue_training_limit,
-        holdout_limit=args.holdout_limit or context.blue_holdout_limit,
-        target_case=(
-            (str(focus_case["source"]), str(focus_case["source_id"]))
-            if focus_case is not None
-            else None
-        ),
-        include_historical_failures=False,
-    )
-    if not result.get("created"):
+    parent = context.db.active_blue_detector()
+    if parent is None:
+        return ToolResult(ok=False, message="No active blue detector is available.")
+    parent_version_id = str(parent["version_id"])
+    training_limit = args.training_limit or context.blue_training_limit
+    holdout_limit = args.holdout_limit or context.blue_holdout_limit
+    target_cases: list[tuple[str, str] | None]
+    if focus_cases:
+        target_cases = [
+            (str(case["source"]), str(case["source_id"]))
+            for case in focus_cases
+            if blue_evolution_readiness(
+                context.db,
+                parent_version_id,
+                training_limit,
+                holdout_limit,
+                target_case=(str(case["source"]), str(case["source_id"])),
+                include_historical_failures=False,
+            )["ready"]
+        ]
+    else:
+        target_cases = [None]
+
+    if not target_cases:
         return ToolResult(
             ok=False,
-            message=str(result.get("reason") or "Blue detector evolution could not start."),
-            data=result,
+            message="No focused case has a ready same-case blue evolution split.",
+            data={"created": 0, "successes": 0, "case_count": len(focus_cases)},
         )
-    status = "succeeded and activated" if result["success"] else "failed holdout validation"
+
+    def evolve(target_case: tuple[str, str] | None) -> dict[str, Any]:
+        return run_blue_evolution(
+            db=context.db,
+            blue_client=context.blue_client,
+            evaluator_client=context.evaluator_client,
+            blue_backend=context.blue_backend,
+            evaluator_backend=context.evaluator_backend,
+            model=context.config.api.model,
+            training_limit=training_limit,
+            holdout_limit=holdout_limit,
+            target_case=target_case,
+            include_historical_failures=False,
+            parent_version_id=parent_version_id,
+        )
+
+    workers = (
+        min(context.case_concurrency, context.config.api.max_concurrency)
+        if context.blue_backend == "api"
+        else 1
+    )
+    results: list[dict[str, Any]] = []
+    failures = 0
+    for _, result, error in _run_work(target_cases, evolve, workers):
+        if error is not None:
+            failures += 1
+            continue
+        assert result is not None
+        results.append(result)
+    created = sum(int(bool(result.get("created"))) for result in results)
+    successes = sum(int(bool(result.get("success"))) for result in results)
     return ToolResult(
-        ok=bool(result["success"]),
+        ok=failures == 0 and successes == len(target_cases),
         message=(
-            f"Blue detector evolution {status}: {result['version_id']} "
-            f"({result['successful_holdouts']}/{result['holdout_count']} holdouts repaired)."
+            f"Blue detector evolution succeeded for {successes}/{len(target_cases)} "
+            f"ready cases ({failures} execution failures)."
         ),
-        data=result,
+        data={
+            "created": created,
+            "successes": successes,
+            "failed": failures,
+            "case_count": len(target_cases),
+            "parent_version_id": parent_version_id,
+            "results": results,
+        },
     )
 
 

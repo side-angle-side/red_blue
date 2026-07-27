@@ -345,7 +345,7 @@ def test_per_case_failure_limit_marks_case_exhausted_without_success(tmp_path) -
     )
     db.insert_attack(seed.source, seed.source_id, exhausted_attack)
 
-    report = db.case_evolution_coverage(max_case_failures=50)
+    report = db.case_evolution_coverage(max_case_failures=50, case_limit=2)
 
     assert report["red_success"] == 0
     assert report["blue_success"] == 0
@@ -354,5 +354,6 @@ def test_per_case_failure_limit_marks_case_exhausted_without_success(tmp_path) -
     assert report["exhausted_count"] == 1
     assert report["actionable_count"] == 0
     assert report["next_case"] is None
+    assert report["next_cases"] == []
     assert report["incomplete"][0]["max_generation"] == 50
     assert report["incomplete"][0]["exhausted"] is True
