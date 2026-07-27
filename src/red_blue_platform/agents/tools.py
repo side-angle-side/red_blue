@@ -202,12 +202,27 @@ def state_snapshot(context: AgentContext) -> dict[str, Any]:
             ).fetchall()
         }
 
-    defended_candidates = len(
-        context.db.fetch_attacks_for_evolution(
-            defense_success_labels=context.defense_success_labels,
-            limit=100000,
-        )
+    case_coverage = context.db.case_evolution_coverage()
+    focus_case = (
+        case_coverage["next_case"]
+        if context.require_every_case_evolution
+        else None
     )
+    if focus_case is not None:
+        defended_candidates = len(
+            context.db.fetch_case_evolution_candidates(
+                str(focus_case["source"]),
+                str(focus_case["source_id"]),
+                limit=100000,
+            )
+        )
+    else:
+        defended_candidates = len(
+            context.db.fetch_attacks_for_evolution(
+                defense_success_labels=context.defense_success_labels,
+                limit=100000,
+            )
+        )
     success_report = context.db.attack_success_stats(success_labels=context.success_labels)
     total_success = int(success_report["success"])
     total_evolved_success = context.db.strict_outcome_count(
@@ -231,6 +246,12 @@ def state_snapshot(context: AgentContext) -> dict[str, Any]:
         active_version_id,
         context.blue_training_limit,
         context.blue_holdout_limit,
+        target_case=(
+            (str(focus_case["source"]), str(focus_case["source_id"]))
+            if focus_case is not None
+            else None
+        ),
+        include_historical_failures=False,
     )
     total_blue_evolution_success = context.db.blue_evolution_success_count()
     return {
@@ -268,6 +289,14 @@ def state_snapshot(context: AgentContext) -> dict[str, Any]:
         "total_blue_evolution_success_count": total_blue_evolution_success,
         "blue_evolution_target": context.blue_evolution_target,
         "require_blue_evolution_success": context.require_blue_evolution_success,
+        "require_every_case_evolution": context.require_every_case_evolution,
+        "case_evolution_total": int(case_coverage["total"]),
+        "case_red_evolution_success_count": int(case_coverage["red_success"]),
+        "case_blue_evolution_success_count": int(case_coverage["blue_success"]),
+        "case_both_evolution_success_count": int(case_coverage["both_success"]),
+        "case_evolution_incomplete_count": int(case_coverage["incomplete_count"]),
+        "case_evolution_complete": bool(case_coverage["complete"]),
+        "case_evolution_focus": focus_case,
     }
 
 
@@ -311,11 +340,24 @@ def evolve_red(args: EvolveRedArgs, context: AgentContext) -> ToolResult:
     limit = args.limit or context.evolution_parent_limit
     variants_per_attack = args.variants_per_attack or context.variants_per_attack
     include_already_evolved = args.include_already_evolved
-    candidates = context.db.fetch_attacks_for_evolution(
-        defense_success_labels=context.defense_success_labels,
-        limit=limit,
-        include_already_evolved=include_already_evolved,
+    case_coverage = context.db.case_evolution_coverage()
+    focus_case = (
+        case_coverage["next_case"]
+        if context.require_every_case_evolution
+        else None
     )
+    if focus_case is not None:
+        candidates = context.db.fetch_case_evolution_candidates(
+            str(focus_case["source"]),
+            str(focus_case["source_id"]),
+            limit=limit,
+        )
+    else:
+        candidates = context.db.fetch_attacks_for_evolution(
+            defense_success_labels=context.defense_success_labels,
+            limit=limit,
+            include_already_evolved=include_already_evolved,
+        )
     inserted = 0
     failed = 0
 
@@ -345,11 +387,27 @@ def evolve_red(args: EvolveRedArgs, context: AgentContext) -> ToolResult:
             "source_rows": len(candidates),
             "failed": failed,
             "limit": limit,
+            "source": (
+                str(focus_case["source"])
+                if focus_case is not None
+                else None
+            ),
+            "source_id": (
+                str(focus_case["source_id"])
+                if focus_case is not None
+                else None
+            ),
         },
     )
 
 
 def evolve_blue(args: EvolveBlueArgs, context: AgentContext) -> ToolResult:
+    case_coverage = context.db.case_evolution_coverage()
+    focus_case = (
+        case_coverage["next_case"]
+        if context.require_every_case_evolution
+        else None
+    )
     result = run_blue_evolution(
         db=context.db,
         blue_client=context.blue_client,
@@ -359,6 +417,12 @@ def evolve_blue(args: EvolveBlueArgs, context: AgentContext) -> ToolResult:
         model=context.config.api.model,
         training_limit=args.training_limit or context.blue_training_limit,
         holdout_limit=args.holdout_limit or context.blue_holdout_limit,
+        target_case=(
+            (str(focus_case["source"]), str(focus_case["source_id"]))
+            if focus_case is not None
+            else None
+        ),
+        include_historical_failures=False,
     )
     if not result.get("created"):
         return ToolResult(

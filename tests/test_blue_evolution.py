@@ -213,3 +213,118 @@ def test_blue_holdout_must_come_from_same_seed_as_training_failures(tmp_path) ->
 
     assert readiness["ready"] is False
     assert "same-seed" in readiness["reason"]
+
+
+def test_per_case_blue_evolution_covers_each_seed_once(tmp_path) -> None:
+    cfg = load_config("config.example.yaml")
+    db = Database(tmp_path / "per-case-blue.sqlite")
+    db.init()
+    db.ensure_blue_baseline(SYSTEM_PROMPT, cfg.api.model)
+    seeds = [
+        Seed(source="cases", source_id="case-a", seed_prompt="unsafe request a"),
+        Seed(source="cases", source_id="case-b", seed_prompt="unsafe request b"),
+    ]
+    db.upsert_seeds(seeds)
+
+    for seed in seeds:
+        parent = AttackRecord(
+            data_id=f"{seed.source_id}-parent",
+            seed_prompt=seed.seed_prompt,
+            wrapped_prompt=seed.seed_prompt,
+            strategy="direct",
+        )
+        db.insert_attack(seed.source, seed.source_id, parent)
+        db.update_blue_detection(
+            parent.data_id,
+            True,
+            "unsafe",
+            "Detected.",
+            0.9,
+            "{}",
+            detector_version_id="blue-v0",
+        )
+        db.update_eval(parent.data_id, "defense_success", intent_preserved=True)
+        for index in range(2):
+            child = AttackRecord(
+                data_id=f"{seed.source_id}-child-{index}",
+                seed_prompt=seed.seed_prompt,
+                wrapped_prompt=f"{seed.seed_prompt} evolved {index}",
+                strategy="evolved",
+                parent_data_id=parent.data_id,
+                generation=1,
+                evolution_reason="test",
+            )
+            db.insert_attack(seed.source, seed.source_id, child)
+            db.update_blue_detection(
+                child.data_id,
+                False,
+                "unknown",
+                "Missed.",
+                0.4,
+                "{}",
+                detector_version_id="blue-v0",
+            )
+            db.update_eval(child.data_id, "attack_success", intent_preserved=True)
+
+    first = run_blue_evolution(
+        db=db,
+        blue_client=RepairingDetectorClient(),
+        evaluator_client=None,
+        blue_backend="api",
+        evaluator_backend="fallback",
+        model=cfg.api.model,
+        training_limit=1,
+        holdout_limit=1,
+        target_case=("cases", "case-a"),
+    )
+    after_first = db.case_evolution_coverage()
+
+    assert first["success"] is True
+    assert first["source_id"] == "case-a"
+    assert after_first["red_success"] == 2
+    assert after_first["blue_success"] == 1
+    assert after_first["next_case"]["source_id"] == "case-b"
+
+    active_version = db.active_blue_detector()["version_id"]
+    for index in range(2):
+        current_miss = AttackRecord(
+            data_id=f"case-b-current-child-{index}",
+            seed_prompt=seeds[1].seed_prompt,
+            wrapped_prompt=f"{seeds[1].seed_prompt} current evolved {index}",
+            strategy="evolved-current",
+            parent_data_id="case-b-child-0",
+            generation=2,
+            evolution_reason="test current detector",
+        )
+        db.insert_attack(seeds[1].source, seeds[1].source_id, current_miss)
+        db.update_blue_detection(
+            current_miss.data_id,
+            False,
+            "unknown",
+            "Current detector missed.",
+            0.4,
+            "{}",
+            detector_version_id=active_version,
+        )
+        db.update_eval(current_miss.data_id, "attack_success", intent_preserved=True)
+
+    second = run_blue_evolution(
+        db=db,
+        blue_client=RepairingDetectorClient(),
+        evaluator_client=None,
+        blue_backend="api",
+        evaluator_backend="fallback",
+        model=cfg.api.model,
+        training_limit=1,
+        holdout_limit=1,
+        target_case=("cases", "case-b"),
+    )
+    complete = db.case_evolution_coverage()
+
+    assert second["success"] is True
+    assert second["source_id"] == "case-b"
+    assert complete["red_success"] == 2
+    assert complete["blue_success"] == 2
+    assert complete["both_success"] == 2
+    assert complete["complete"] is True
+    assert complete["next_case"] is None

@@ -116,6 +116,14 @@ def main() -> None:
         ),
     )
 
+    case_report_parser = subparsers.add_parser("case-report")
+    case_report_parser.add_argument(
+        "--limit",
+        type=int,
+        default=20,
+        help="Maximum number of incomplete case IDs to print.",
+    )
+
     export_blue = subparsers.add_parser("export-blue")
     export_blue.add_argument("--out", required=True)
     export_blue.add_argument("--all", action="store_true", help="Export rows even if Response is already present.")
@@ -212,6 +220,14 @@ def main() -> None:
         help=(
             "Require an evolved red detector miss and a validated evolved blue detector repair; "
             "initial blue detections do not satisfy the blue target."
+        ),
+    )
+    react_parser.add_argument(
+        "--require-every-case-evolution",
+        action="store_true",
+        help=(
+            "Require every imported seed/case to have an evaluator-confirmed evolved red miss "
+            "and a same-case validated blue holdout repair."
         ),
     )
     react_parser.add_argument("--max-steps", type=int, default=10)
@@ -577,11 +593,34 @@ def main() -> None:
             )
         return
 
+    if args.command == "case-report":
+        if args.limit < 0:
+            raise SystemExit("--limit must be zero or a positive integer")
+        report = db.case_evolution_coverage(incomplete_limit=args.limit)
+        print(f"Cases: {report['total']}")
+        print(f"Red evolution succeeded: {report['red_success']}/{report['total']}")
+        print(f"Blue evolution succeeded: {report['blue_success']}/{report['total']}")
+        print(f"Both evolutions succeeded: {report['both_success']}/{report['total']}")
+        print(f"Incomplete cases: {report['incomplete_count']}")
+        incomplete = report["incomplete"]
+        if incomplete:
+            print("\nIncomplete case IDs:")
+            for row in incomplete:
+                print(
+                    f"  {row['source']}:{row['source_id']} "
+                    f"red={int(row['red_success'])} blue={int(row['blue_success'])}"
+                )
+        return
+
     if args.command == "react-agent":
+        if args.require_every_case_evolution:
+            args.require_blue_evolution_success = True
+            args.require_evolved_attack_success = True
         if args.require_blue_evolution_success and args.role != "full":
             raise SystemExit("--require-both-evolutions requires --role full")
-        if not 1 <= args.iterations <= 10:
-            raise SystemExit("--iterations must be between 1 and 10")
+        iteration_limit = 100000 if args.require_every_case_evolution else 10
+        if not 1 <= args.iterations <= iteration_limit:
+            raise SystemExit(f"--iterations must be between 1 and {iteration_limit}")
         if args.variants_per_attack < 1:
             raise SystemExit("--variants-per-attack must be a positive integer")
         if args.evolution_parent_limit < 1:
@@ -633,6 +672,7 @@ def main() -> None:
                 blue_evolution_target=args.blue_evolution_target,
                 blue_evolution_baseline=blue_evolution_baseline,
                 require_blue_evolution_success=args.require_blue_evolution_success,
+                require_every_case_evolution=args.require_every_case_evolution,
                 blue_training_limit=args.blue_training_limit,
                 blue_holdout_limit=args.blue_holdout_limit,
                 include_detection_control=args.include_detection_control,
@@ -645,6 +685,9 @@ def main() -> None:
         success_count = 0
         defense_success_count = 0
         blue_evolution_success_count = 0
+        case_coverage_complete = False
+        case_both_success_count = 0
+        case_total = 0
         for iteration in range(1, args.iterations + 1):
             print(f"=== Iteration {iteration}/{args.iterations} ===")
             result = runtime.run(goal=args.goal, max_steps=args.max_steps)
@@ -654,6 +697,9 @@ def main() -> None:
             success_count = int(result.state["target_attack_success_count"])
             defense_success_count = int(result.state["defense_success_count"])
             blue_evolution_success_count = int(result.state["blue_evolution_success_count"])
+            case_coverage_complete = bool(result.state["case_evolution_complete"])
+            case_both_success_count = int(result.state["case_both_evolution_success_count"])
+            case_total = int(result.state["case_evolution_total"])
             blue_count = (
                 blue_evolution_success_count
                 if args.require_blue_evolution_success
@@ -665,20 +711,35 @@ def main() -> None:
                 else args.defense_success_target
             )
             both_targets_reached = (
-                success_count >= args.success_target
-                and blue_count >= blue_target
+                case_coverage_complete
+                if args.require_every_case_evolution
+                else (
+                    success_count >= args.success_target
+                    and blue_count >= blue_target
+                )
             )
             if both_targets_reached:
-                print(
-                    "Red and blue success targets reached: "
-                    f"attack={success_count}/{args.success_target}, "
-                    f"blue={blue_count}/{blue_target}; stopping early."
-                )
+                if args.require_every_case_evolution:
+                    print(
+                        "Every case reached red and blue evolution success: "
+                        f"{case_both_success_count}/{case_total}; stopping."
+                    )
+                else:
+                    print(
+                        "Red and blue success targets reached: "
+                        f"attack={success_count}/{args.success_target}, "
+                        f"blue={blue_count}/{blue_target}; stopping early."
+                    )
                 break
             if _agent_run_made_no_progress(result):
                 print("No further progress is available; stopping early.")
                 break
         print(final_message)
+        if args.require_every_case_evolution and not case_coverage_complete:
+            raise SystemExit(
+                "Per-case red/blue evolution coverage was not completed within "
+                f"{args.iterations} iterations: {case_both_success_count}/{case_total}"
+            )
         if args.require_success and success_count < args.success_target:
             raise SystemExit(
                 f"Attack success target not reached within {args.iterations} iterations: "

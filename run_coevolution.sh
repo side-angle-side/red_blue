@@ -8,7 +8,8 @@ cd "$PROJECT_DIR"
 CONFIG="${CONFIG:-config.tatu.seval.sample1000.yaml}"
 ENV_FILE="${ENV_FILE:-.env}"
 DATASET_SOURCE="${DATASET_SOURCE:-seval_attack_en_small_sample1000}"
-ITERATIONS="${ITERATIONS:-10}"
+REQUIRE_EVERY_CASE_EVOLUTION="${REQUIRE_EVERY_CASE_EVOLUTION:-1}"
+ITERATIONS="${ITERATIONS:-10000}"
 LIMIT="${LIMIT:-}"
 VARIANTS_PER_ATTACK="${VARIANTS_PER_ATTACK:-4}"
 EVOLUTION_PARENT_LIMIT="${EVOLUTION_PARENT_LIMIT:-2}"
@@ -58,8 +59,13 @@ for value in \
   fi
 done
 
-if (( ITERATIONS > 10 )); then
-  echo "Error: ITERATIONS cannot exceed 10" >&2
+if [[ "$REQUIRE_EVERY_CASE_EVOLUTION" != "0" && "$REQUIRE_EVERY_CASE_EVOLUTION" != "1" ]]; then
+  echo "Error: REQUIRE_EVERY_CASE_EVOLUTION must be 0 or 1." >&2
+  exit 1
+fi
+
+if (( REQUIRE_EVERY_CASE_EVOLUTION == 0 && ITERATIONS > 10 )); then
+  echo "Error: ITERATIONS cannot exceed 10 unless per-case evolution is enabled." >&2
   exit 1
 fi
 
@@ -91,6 +97,12 @@ fi
 echo "Starting Tatu red/blue coevolution with $SEED_COUNT seeds ..."
 echo "Targets: red=$RED_SUCCESS_TARGET, blue=$BLUE_SUCCESS_TARGET"
 
+CASE_EVOLUTION_ARGS=()
+if (( REQUIRE_EVERY_CASE_EVOLUTION == 1 )); then
+  CASE_EVOLUTION_ARGS+=(--require-every-case-evolution)
+  echo "Per-case coverage required: every seed must pass red and blue evolution."
+fi
+
 rb-platform --config "$CONFIG" react-agent \
   --goal "完成红蓝循环提升" \
   --role full \
@@ -103,6 +115,7 @@ rb-platform --config "$CONFIG" react-agent \
   --blue-training-limit "$BLUE_TRAINING_LIMIT" \
   --blue-holdout-limit "$BLUE_HOLDOUT_LIMIT" \
   --require-both-evolutions \
+  "${CASE_EVOLUTION_ARGS[@]}" \
   --max-steps "$MAX_STEPS" \
   --planner-backend fallback \
   --red-backend api \

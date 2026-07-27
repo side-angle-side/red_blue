@@ -36,6 +36,7 @@ class AgentContext(BaseModel):
     blue_evolution_target: int = 1
     blue_evolution_baseline: int = 0
     require_blue_evolution_success: bool = False
+    require_every_case_evolution: bool = False
     blue_training_limit: int = 3
     blue_holdout_limit: int = 1
     include_detection_control: bool = False

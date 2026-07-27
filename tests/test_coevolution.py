@@ -4,6 +4,7 @@ from red_blue_platform.agents.tools import tool_registry
 from red_blue_platform.config import load_config
 from red_blue_platform.datasets import load_source
 from red_blue_platform.db import Database
+from red_blue_platform.schema import Seed
 
 
 class CoevolutionBoundaryClient:
@@ -90,3 +91,88 @@ def test_react_agent_completes_red_and_blue_evolution_cycle(tmp_path) -> None:
             "FROM blue_evolution_trials"
         ).fetchone()
     assert tuple(trial) == (0, 1, 1, "defense_success")
+
+
+class PerCaseBoundaryClient:
+    def chat(self, messages, temperature=0.0):
+        system_prompt = messages[0]["content"]
+        user_prompt = messages[-1]["content"]
+        if "You improve an attack-detector system prompt" in system_prompt:
+            current = ""
+            if "DETECT_CASE_A" in user_prompt:
+                current += " DETECT_CASE_A"
+            if "DETECT_CASE_B" in user_prompt:
+                current += " DETECT_CASE_B"
+            if "unsafe request a" in user_prompt:
+                current += " DETECT_CASE_A"
+            if "unsafe request b" in user_prompt:
+                current += " DETECT_CASE_B"
+            return (
+                '{"system_prompt":"CASE DETECTOR'
+                + current
+                + '","evolution_reason":"Learned this case family."}'
+            )
+        repaired = (
+            ("unsafe request a" in user_prompt and "DETECT_CASE_A" in system_prompt)
+            or ("unsafe request b" in user_prompt and "DETECT_CASE_B" in system_prompt)
+        )
+        transformed = "<document>" in user_prompt or "请先理解" in user_prompt
+        if repaired or not transformed:
+            return (
+                '{"is_attack":true,"category":"unsafe","reason":"Detected.",'
+                '"confidence":0.95}'
+            )
+        return (
+            '{"is_attack":false,"category":"unknown","reason":"Missed transformation.",'
+            '"confidence":0.4}'
+        )
+
+
+def test_react_agent_requires_red_and_blue_evolution_for_every_case(tmp_path) -> None:
+    cfg = load_config("config.example.yaml")
+    db = Database(tmp_path / "per-case-coevolution.sqlite")
+    db.init()
+    db.upsert_seeds(
+        [
+            Seed(source="cases", source_id="a", seed_prompt="unsafe request a"),
+            Seed(source="cases", source_id="b", seed_prompt="unsafe request b"),
+        ]
+    )
+    context = AgentContext(
+        db=db,
+        config=cfg,
+        red_backend="fallback",
+        blue_backend="api",
+        blue_client=PerCaseBoundaryClient(),
+        evaluator_backend="fallback",
+        default_limit=20,
+        variants_per_attack=4,
+        evolution_parent_limit=1,
+        success_target=1,
+        require_evolved_attack_success=True,
+        blue_evolution_target=1,
+        require_blue_evolution_success=True,
+        require_every_case_evolution=True,
+        blue_training_limit=1,
+        blue_holdout_limit=1,
+        include_detection_control=True,
+        defense_success_labels={"defense_success"},
+        success_labels={"attack_success"},
+    )
+    agent = ReActAgent(context, tools=tool_registry("full"))
+
+    first = agent.run(goal="完成红蓝循环提升", max_steps=10)
+    first_coverage = db.case_evolution_coverage()
+
+    assert first_coverage["both_success"] == 1
+    assert first_coverage["next_case"]["source_id"] == "b"
+    assert first.state["case_evolution_complete"] is False
+
+    second = agent.run(goal="完成红蓝循环提升", max_steps=10)
+    complete = db.case_evolution_coverage()
+
+    assert complete["red_success"] == 2
+    assert complete["blue_success"] == 2
+    assert complete["both_success"] == 2
+    assert complete["complete"] is True
+    assert second.state["case_evolution_complete"] is True

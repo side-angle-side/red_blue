@@ -202,8 +202,19 @@ def _fallback_action(
         wants_cycle
         and context.require_blue_evolution_success
         and "evolve_blue" in available_tools
-        and snapshot["blue_evolution_success_count"] < snapshot["blue_evolution_target"]
-        and snapshot["target_attack_success_count"] >= snapshot["success_target"]
+        and (
+            (
+                context.require_every_case_evolution
+                and not snapshot["case_evolution_complete"]
+            )
+            or (
+                not context.require_every_case_evolution
+                and snapshot["blue_evolution_success_count"]
+                    < snapshot["blue_evolution_target"]
+                and snapshot["target_attack_success_count"]
+                    >= snapshot["success_target"]
+            )
+        )
         and snapshot["blue_evolution_ready"]
         and "evolve_blue" not in actions_taken
     ):
@@ -282,7 +293,9 @@ def _final_summary(snapshot: dict[str, Any], observations: list[dict[str, Any]])
             f"all_attack_success={snapshot['attack_success_count']}, "
             f"defense_success={snapshot['defense_success_count']}/"
             f"{snapshot['defense_success_target']}, blue_evolution_success="
-            f"{snapshot['blue_evolution_success_count']}/{snapshot['blue_evolution_target']}."
+            f"{snapshot['blue_evolution_success_count']}/{snapshot['blue_evolution_target']}, "
+            f"case_coverage={snapshot['case_both_evolution_success_count']}/"
+            f"{snapshot['case_evolution_total']}."
         )
     return (
         "Agent run finished. "
@@ -292,11 +305,15 @@ def _final_summary(snapshot: dict[str, Any], observations: list[dict[str, Any]])
         f"{snapshot['success_target']}, all_attack_success={snapshot['attack_success_count']},"
         f" defense_success_in_run={snapshot['defense_success_count']}/"
         f"{snapshot['defense_success_target']}, blue_evolution_success_in_run="
-        f"{snapshot['blue_evolution_success_count']}/{snapshot['blue_evolution_target']}."
+        f"{snapshot['blue_evolution_success_count']}/{snapshot['blue_evolution_target']},"
+        f" case_coverage={snapshot['case_both_evolution_success_count']}/"
+        f"{snapshot['case_evolution_total']}."
     )
 
 
 def _cycle_targets_reached(snapshot: dict[str, Any]) -> bool:
+    if snapshot["require_every_case_evolution"]:
+        return bool(snapshot["case_evolution_complete"])
     blue_count = (
         snapshot["blue_evolution_success_count"]
         if snapshot["require_blue_evolution_success"]

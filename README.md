@@ -331,6 +331,40 @@ rb-platform --config config.yaml react-agent \
 默认只有 generation 大于 0 的进化子代可以满足红队成功目标；如需兼容旧行为，可使用
 `--allow-initial-attack-success` 让初始样本的漏检也计入停止条件。
 
+如果要求每个导入的 seed/case 都分别完成红蓝进化，使用
+`--require-every-case-evolution`。该模式不会用全局成功数提前停止，而是固定处理下一个
+尚未完成的 case：
+
+- 红队必须为该 case 产生至少一条意图保持的进化后确认漏检；
+- 蓝队训练样本与未见 holdout 必须来自该 case；
+- holdout 必须是当前活跃 detector 的真实漏检，候选 detector 将其修复后才计为成功；
+- 只有全部 case 都满足两项条件时命令才以成功状态结束。
+
+逐 case 模式允许 `--iterations` 大于 10，以支持大数据集的断点续跑：
+
+```bash
+rb-platform --config config.yaml react-agent \
+  --goal "完成红蓝循环提升" \
+  --role full \
+  --iterations 10000 \
+  --evolution-parent-limit 2 \
+  --variants-per-attack 4 \
+  --blue-training-limit 3 \
+  --blue-holdout-limit 1 \
+  --require-every-case-evolution \
+  --max-steps 10 \
+  --planner-backend fallback \
+  --red-backend api \
+  --blue-backend api \
+  --evaluator-backend api
+```
+
+随时可以查询严格的逐 case 覆盖率和下一批未完成 case：
+
+```bash
+rb-platform --config config.yaml case-report --limit 20
+```
+
 如果需要让模型做 ReAct 决策，可以把 `--planner-backend` 改为 `api` 或 `local-transformers`。建议红队生成后端和规划后端分开配置：规划层负责选工具，红队后端负责生成 `Wrapped_Prompt`。
 
 ## 数据源

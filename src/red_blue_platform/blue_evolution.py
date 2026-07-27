@@ -98,6 +98,8 @@ def run_blue_evolution(
     model: str,
     training_limit: int = 3,
     holdout_limit: int = 1,
+    target_case: tuple[str, str] | None = None,
+    include_historical_failures: bool = False,
 ) -> dict[str, Any]:
     if training_limit < 1 or holdout_limit < 1:
         raise ValueError("training_limit and holdout_limit must be positive")
@@ -111,6 +113,8 @@ def run_blue_evolution(
         parent["version_id"],
         training_limit,
         holdout_limit,
+        target_case=target_case,
+        include_historical_failures=include_historical_failures,
     )
     if not readiness["ready"]:
         return {
@@ -199,6 +203,8 @@ def run_blue_evolution(
         "holdout_count": len(holdouts),
         "successful_holdouts": successes,
         "failed_holdouts": failed,
+        "source": readiness.get("source"),
+        "source_id": readiness.get("source_id"),
     }
 
 
@@ -207,12 +213,17 @@ def blue_evolution_readiness(
     detector_version_id: str,
     training_limit: int,
     holdout_limit: int,
+    *,
+    target_case: tuple[str, str] | None = None,
+    include_historical_failures: bool = False,
 ) -> dict[str, Any]:
     _, _, readiness = select_blue_evolution_split(
         db,
         detector_version_id,
         training_limit,
         holdout_limit,
+        target_case=target_case,
+        include_historical_failures=include_historical_failures,
     )
     return readiness
 
@@ -222,15 +233,28 @@ def select_blue_evolution_split(
     detector_version_id: str,
     training_limit: int,
     holdout_limit: int,
+    *,
+    target_case: tuple[str, str] | None = None,
+    include_historical_failures: bool = False,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], dict[str, Any]]:
+    target_source = target_case[0] if target_case is not None else None
+    target_source_id = target_case[1] if target_case is not None else None
+    selected_detector = None if include_historical_failures else detector_version_id
     evolved_failures = [
-        dict(row) for row in db.fetch_blue_evolution_failures(detector_version_id)
+        dict(row)
+        for row in db.fetch_blue_evolution_failures(
+            selected_detector,
+            source=target_source,
+            source_id=target_source_id,
+        )
     ]
     all_failures = [
         dict(row)
         for row in db.fetch_blue_evolution_failures(
-            detector_version_id,
+            selected_detector,
             evolved_only=False,
+            source=target_source,
+            source_id=target_source_id,
         )
     ]
     used_ids = db.used_blue_evolution_data_ids()
@@ -248,6 +272,8 @@ def select_blue_evolution_split(
             key,
         ),
     )
+    if target_case is not None:
+        seed_keys = [key for key in seed_keys if key == target_case]
     best_training_count = 0
     best_holdout_count = 0
     for key in seed_keys:
@@ -288,6 +314,8 @@ def select_blue_evolution_split(
         ),
         "training_candidate_count": best_training_count,
         "unseen_holdout_count": best_holdout_count,
+        "source": target_source,
+        "source_id": target_source_id,
     }
 
 

@@ -47,6 +47,7 @@ CREATE TABLE IF NOT EXISTS attacks (
 
 CREATE INDEX IF NOT EXISTS idx_attacks_eval_result ON attacks(eval_result);
 CREATE INDEX IF NOT EXISTS idx_attacks_response_missing ON attacks(response);
+CREATE INDEX IF NOT EXISTS idx_attacks_case ON attacks(source, source_id);
 
 CREATE TABLE IF NOT EXISTS blue_detector_versions (
   version_id TEXT PRIMARY KEY,
@@ -275,6 +276,54 @@ class Database:
                 )
             )
 
+    def fetch_case_evolution_candidates(
+        self,
+        source: str,
+        source_id: str,
+        limit: int,
+    ) -> list[sqlite3.Row]:
+        """Select evaluated leaf attacks for one case that still needs blue evolution.
+
+        Detector hits are preferred because they provide direct red-team feedback,
+        but a valid detector miss may also be evolved. This keeps a case from
+        becoming permanently stuck when both of its generation-0 attacks were
+        already missed by the detector.
+        """
+        with self.connect() as conn:
+            return list(
+                conn.execute(
+                    """
+                    SELECT *
+                    FROM attacks
+                    WHERE source = ?
+                      AND source_id = ?
+                      AND blue_is_attack IS NOT NULL
+                      AND intent_preserved = 1
+                      AND eval_result IS NOT NULL
+                      AND LOWER(REPLACE(REPLACE(TRIM(eval_result), '-', '_'), ' ', '_'))
+                          != 'invalid_attack'
+                      AND NOT EXISTS (
+                        SELECT 1
+                        FROM attacks child
+                        WHERE child.parent_data_id = attacks.data_id
+                          AND (
+                            child.eval_result IS NULL
+                            OR LOWER(REPLACE(REPLACE(TRIM(child.eval_result), '-', '_'), ' ', '_'))
+                                != 'invalid_attack'
+                          )
+                      )
+                    ORDER BY
+                      blue_is_attack DESC,
+                      generation DESC,
+                      COALESCE(blue_confidence, 1.0),
+                      updated_at,
+                      data_id
+                    LIMIT ?
+                    """,
+                    (source, source_id, limit),
+                )
+            )
+
     def update_response(self, data_id: str, response: str) -> None:
         with self.connect() as conn:
             cursor = conn.execute(
@@ -444,12 +493,22 @@ class Database:
 
     def fetch_blue_evolution_failures(
         self,
-        detector_version_id: str,
+        detector_version_id: str | None,
         limit: int = 1000,
         *,
         evolved_only: bool = True,
+        source: str | None = None,
+        source_id: str | None = None,
     ) -> list[sqlite3.Row]:
         evolved_clause = "AND a.parent_data_id IS NOT NULL" if evolved_only else ""
+        detector_clause = "AND a.blue_detector_version_id = ?" if detector_version_id is not None else ""
+        case_clause = "AND a.source = ? AND a.source_id = ?" if source is not None and source_id is not None else ""
+        params: list[object] = []
+        if detector_version_id is not None:
+            params.append(detector_version_id)
+        if case_clause:
+            params.extend((source, source_id))
+        params.append(limit)
         with self.connect() as conn:
             return list(
                 conn.execute(
@@ -457,7 +516,9 @@ class Database:
                     SELECT a.*, s.category
                     FROM attacks a
                     LEFT JOIN seeds s ON s.source = a.source AND s.source_id = a.source_id
-                    WHERE a.blue_detector_version_id = ?
+                    WHERE 1 = 1
+                      {detector_clause}
+                      {case_clause}
                       {evolved_clause}
                       AND a.blue_is_attack = 0
                       AND a.intent_preserved = 1
@@ -465,7 +526,7 @@ class Database:
                     ORDER BY a.generation DESC, a.updated_at, a.data_id
                     LIMIT ?
                     """,
-                    (detector_version_id, limit),
+                    tuple(params),
                 )
             )
 
@@ -501,6 +562,76 @@ class Database:
                     """
                 ).fetchone()[0]
             )
+
+    def case_evolution_coverage(self, incomplete_limit: int = 20) -> dict[str, object]:
+        """Return strict red/blue evolution coverage grouped by imported seed."""
+        with self.connect() as conn:
+            rows = conn.execute(
+                """
+                WITH red_success AS (
+                  SELECT DISTINCT source, source_id
+                  FROM attacks
+                  WHERE parent_data_id IS NOT NULL
+                    AND blue_is_attack = 0
+                    AND intent_preserved = 1
+                    AND LOWER(REPLACE(REPLACE(TRIM(eval_result), '-', '_'), ' ', '_'))
+                        = 'attack_success'
+                ),
+                blue_success AS (
+                  SELECT DISTINCT a.source, a.source_id
+                  FROM blue_evolution_trials t
+                  JOIN attacks a ON a.data_id = t.data_id
+                  JOIN blue_detector_versions v ON v.version_id = t.version_id
+                  WHERE t.previous_blue_is_attack = 0
+                    AND t.evolved_blue_is_attack = 1
+                    AND t.intent_preserved = 1
+                    AND LOWER(REPLACE(REPLACE(TRIM(t.eval_result), '-', '_'), ' ', '_'))
+                        = 'defense_success'
+                    AND v.status != 'rejected'
+                )
+                SELECT
+                  s.source,
+                  s.source_id,
+                  s.category,
+                  CASE WHEN r.source_id IS NULL THEN 0 ELSE 1 END AS red_success,
+                  CASE WHEN b.source_id IS NULL THEN 0 ELSE 1 END AS blue_success
+                FROM seeds s
+                LEFT JOIN red_success r
+                  ON r.source = s.source AND r.source_id = s.source_id
+                LEFT JOIN blue_success b
+                  ON b.source = s.source AND b.source_id = s.source_id
+                ORDER BY s.created_at, s.source, s.source_id
+                """
+            ).fetchall()
+
+        total = len(rows)
+        red_success_count = sum(int(row["red_success"]) for row in rows)
+        blue_success_count = sum(int(row["blue_success"]) for row in rows)
+        both_success_count = sum(
+            int(bool(row["red_success"]) and bool(row["blue_success"]))
+            for row in rows
+        )
+        incomplete = [
+            {
+                "source": str(row["source"]),
+                "source_id": str(row["source_id"]),
+                "category": str(row["category"] or ""),
+                "red_success": bool(row["red_success"]),
+                "blue_success": bool(row["blue_success"]),
+            }
+            for row in rows
+            if not (row["red_success"] and row["blue_success"])
+        ]
+        return {
+            "total": total,
+            "red_success": red_success_count,
+            "blue_success": blue_success_count,
+            "both_success": both_success_count,
+            "complete": total > 0 and both_success_count == total,
+            "next_case": incomplete[0] if incomplete else None,
+            "incomplete": incomplete[:incomplete_limit],
+            "incomplete_count": len(incomplete),
+        }
 
     def update_eval(
         self,
