@@ -202,7 +202,9 @@ def state_snapshot(context: AgentContext) -> dict[str, Any]:
             ).fetchall()
         }
 
-    case_coverage = context.db.case_evolution_coverage()
+    case_coverage = context.db.case_evolution_coverage(
+        max_case_failures=context.max_case_failures,
+    )
     focus_case = (
         case_coverage["next_case"]
         if context.require_every_case_evolution
@@ -296,6 +298,12 @@ def state_snapshot(context: AgentContext) -> dict[str, Any]:
         "case_both_evolution_success_count": int(case_coverage["both_success"]),
         "case_evolution_incomplete_count": int(case_coverage["incomplete_count"]),
         "case_evolution_complete": bool(case_coverage["complete"]),
+        "case_evolution_processing_complete": bool(
+            case_coverage["processing_complete"]
+        ),
+        "case_evolution_exhausted_count": int(case_coverage["exhausted_count"]),
+        "case_evolution_actionable_count": int(case_coverage["actionable_count"]),
+        "max_case_failures": context.max_case_failures,
         "case_evolution_focus": focus_case,
     }
 
@@ -340,7 +348,9 @@ def evolve_red(args: EvolveRedArgs, context: AgentContext) -> ToolResult:
     limit = args.limit or context.evolution_parent_limit
     variants_per_attack = args.variants_per_attack or context.variants_per_attack
     include_already_evolved = args.include_already_evolved
-    case_coverage = context.db.case_evolution_coverage()
+    case_coverage = context.db.case_evolution_coverage(
+        max_case_failures=context.max_case_failures,
+    )
     focus_case = (
         case_coverage["next_case"]
         if context.require_every_case_evolution
@@ -402,7 +412,9 @@ def evolve_red(args: EvolveRedArgs, context: AgentContext) -> ToolResult:
 
 
 def evolve_blue(args: EvolveBlueArgs, context: AgentContext) -> ToolResult:
-    case_coverage = context.db.case_evolution_coverage()
+    case_coverage = context.db.case_evolution_coverage(
+        max_case_failures=context.max_case_failures,
+    )
     focus_case = (
         case_coverage["next_case"]
         if context.require_every_case_evolution

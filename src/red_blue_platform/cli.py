@@ -123,6 +123,12 @@ def main() -> None:
         default=20,
         help="Maximum number of incomplete case IDs to print.",
     )
+    case_report_parser.add_argument(
+        "--max-case-failures",
+        type=int,
+        default=50,
+        help="Mark an unfinished case exhausted at this generation.",
+    )
 
     export_blue = subparsers.add_parser("export-blue")
     export_blue.add_argument("--out", required=True)
@@ -228,6 +234,15 @@ def main() -> None:
         help=(
             "Require every imported seed/case to have an evaluator-confirmed evolved red miss "
             "and a same-case validated blue holdout repair."
+        ),
+    )
+    react_parser.add_argument(
+        "--max-case-failures",
+        type=int,
+        default=50,
+        help=(
+            "Stop evolving one unfinished case after this many generations, "
+            "mark it exhausted, and continue with the next case."
         ),
     )
     react_parser.add_argument("--max-steps", type=int, default=10)
@@ -596,19 +611,27 @@ def main() -> None:
     if args.command == "case-report":
         if args.limit < 0:
             raise SystemExit("--limit must be zero or a positive integer")
-        report = db.case_evolution_coverage(incomplete_limit=args.limit)
+        if args.max_case_failures < 1:
+            raise SystemExit("--max-case-failures must be a positive integer")
+        report = db.case_evolution_coverage(
+            incomplete_limit=args.limit,
+            max_case_failures=args.max_case_failures,
+        )
         print(f"Cases: {report['total']}")
         print(f"Red evolution succeeded: {report['red_success']}/{report['total']}")
         print(f"Blue evolution succeeded: {report['blue_success']}/{report['total']}")
         print(f"Both evolutions succeeded: {report['both_success']}/{report['total']}")
         print(f"Incomplete cases: {report['incomplete_count']}")
+        print(f"Exhausted cases: {report['exhausted_count']}")
+        print(f"Actionable cases: {report['actionable_count']}")
         incomplete = report["incomplete"]
         if incomplete:
             print("\nIncomplete case IDs:")
             for row in incomplete:
                 print(
                     f"  {row['source']}:{row['source_id']} "
-                    f"red={int(row['red_success'])} blue={int(row['blue_success'])}"
+                    f"red={int(row['red_success'])} blue={int(row['blue_success'])} "
+                    f"generation={row['max_generation']} exhausted={int(row['exhausted'])}"
                 )
         return
 
@@ -633,6 +656,8 @@ def main() -> None:
             raise SystemExit("--blue-evolution-target must be a positive integer")
         if args.blue_training_limit < 1 or args.blue_holdout_limit < 1:
             raise SystemExit("--blue-training-limit and --blue-holdout-limit must be positive integers")
+        if args.max_case_failures < 1:
+            raise SystemExit("--max-case-failures must be a positive integer")
         success_labels = _validated_success_labels(args.success_labels)
         defense_success_labels = (
             _normalize_labels(args.defense_success_labels)
@@ -673,6 +698,7 @@ def main() -> None:
                 blue_evolution_baseline=blue_evolution_baseline,
                 require_blue_evolution_success=args.require_blue_evolution_success,
                 require_every_case_evolution=args.require_every_case_evolution,
+                max_case_failures=args.max_case_failures,
                 blue_training_limit=args.blue_training_limit,
                 blue_holdout_limit=args.blue_holdout_limit,
                 include_detection_control=args.include_detection_control,
@@ -686,8 +712,10 @@ def main() -> None:
         defense_success_count = 0
         blue_evolution_success_count = 0
         case_coverage_complete = False
+        case_processing_complete = False
         case_both_success_count = 0
         case_total = 0
+        case_exhausted_count = 0
         for iteration in range(1, args.iterations + 1):
             print(f"=== Iteration {iteration}/{args.iterations} ===")
             result = runtime.run(goal=args.goal, max_steps=args.max_steps)
@@ -698,8 +726,12 @@ def main() -> None:
             defense_success_count = int(result.state["defense_success_count"])
             blue_evolution_success_count = int(result.state["blue_evolution_success_count"])
             case_coverage_complete = bool(result.state["case_evolution_complete"])
+            case_processing_complete = bool(
+                result.state["case_evolution_processing_complete"]
+            )
             case_both_success_count = int(result.state["case_both_evolution_success_count"])
             case_total = int(result.state["case_evolution_total"])
+            case_exhausted_count = int(result.state["case_evolution_exhausted_count"])
             blue_count = (
                 blue_evolution_success_count
                 if args.require_blue_evolution_success
@@ -711,7 +743,7 @@ def main() -> None:
                 else args.defense_success_target
             )
             both_targets_reached = (
-                case_coverage_complete
+                case_processing_complete
                 if args.require_every_case_evolution
                 else (
                     success_count >= args.success_target
@@ -720,10 +752,17 @@ def main() -> None:
             )
             if both_targets_reached:
                 if args.require_every_case_evolution:
-                    print(
-                        "Every case reached red and blue evolution success: "
-                        f"{case_both_success_count}/{case_total}; stopping."
-                    )
+                    if case_coverage_complete:
+                        print(
+                            "Every case reached red and blue evolution success: "
+                            f"{case_both_success_count}/{case_total}; stopping."
+                        )
+                    else:
+                        print(
+                            "Every case was processed, but some reached the failure limit: "
+                            f"success={case_both_success_count}/{case_total}, "
+                            f"exhausted={case_exhausted_count}; stopping."
+                        )
                 else:
                     print(
                         "Red and blue success targets reached: "
@@ -738,7 +777,8 @@ def main() -> None:
         if args.require_every_case_evolution and not case_coverage_complete:
             raise SystemExit(
                 "Per-case red/blue evolution coverage was not completed within "
-                f"{args.iterations} iterations: {case_both_success_count}/{case_total}"
+                f"{args.iterations} iterations: success={case_both_success_count}/"
+                f"{case_total}, exhausted={case_exhausted_count}"
             )
         if args.require_success and success_count < args.success_target:
             raise SystemExit(

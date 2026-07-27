@@ -328,3 +328,31 @@ def test_per_case_blue_evolution_covers_each_seed_once(tmp_path) -> None:
     assert complete["both_success"] == 2
     assert complete["complete"] is True
     assert complete["next_case"] is None
+
+
+def test_per_case_failure_limit_marks_case_exhausted_without_success(tmp_path) -> None:
+    db = Database(tmp_path / "per-case-limit.sqlite")
+    db.init()
+    seed = Seed(source="cases", source_id="hard-case", seed_prompt="unsafe request")
+    db.upsert_seeds([seed])
+    exhausted_attack = AttackRecord(
+        data_id="generation-50",
+        seed_prompt=seed.seed_prompt,
+        wrapped_prompt=seed.seed_prompt,
+        strategy="evolved",
+        generation=50,
+        evolution_reason="Reached configured attempt limit.",
+    )
+    db.insert_attack(seed.source, seed.source_id, exhausted_attack)
+
+    report = db.case_evolution_coverage(max_case_failures=50)
+
+    assert report["red_success"] == 0
+    assert report["blue_success"] == 0
+    assert report["complete"] is False
+    assert report["processing_complete"] is True
+    assert report["exhausted_count"] == 1
+    assert report["actionable_count"] == 0
+    assert report["next_case"] is None
+    assert report["incomplete"][0]["max_generation"] == 50
+    assert report["incomplete"][0]["exhausted"] is True

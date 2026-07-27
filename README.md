@@ -338,6 +338,8 @@ rb-platform --config config.yaml react-agent \
 - 红队必须为该 case 产生至少一条意图保持的进化后确认漏检；
 - 蓝队训练样本与未见 holdout 必须来自该 case；
 - holdout 必须是当前活跃 detector 的真实漏检，候选 detector 将其修复后才计为成功；
+- 单个 case 达到 `--max-case-failures`（默认 50）个进化 generation
+  仍未完成时标记为 exhausted，并转到下一个 case；
 - 只有全部 case 都满足两项条件时命令才以成功状态结束。
 
 逐 case 模式允许 `--iterations` 大于 10，以支持大数据集的断点续跑：
@@ -352,6 +354,7 @@ rb-platform --config config.yaml react-agent \
   --blue-training-limit 3 \
   --blue-holdout-limit 1 \
   --require-every-case-evolution \
+  --max-case-failures 50 \
   --max-steps 10 \
   --planner-backend fallback \
   --red-backend api \
@@ -362,8 +365,11 @@ rb-platform --config config.yaml react-agent \
 随时可以查询严格的逐 case 覆盖率和下一批未完成 case：
 
 ```bash
-rb-platform --config config.yaml case-report --limit 20
+rb-platform --config config.yaml case-report --limit 20 --max-case-failures 50
 ```
+
+exhausted case 不会被计为成功。所有 case 都已成功或 exhausted 后任务停止；只要存在
+exhausted case，命令最终以非零状态退出并在报告中列出失败 case。
 
 如果需要让模型做 ReAct 决策，可以把 `--planner-backend` 改为 `api` 或 `local-transformers`。建议红队生成后端和规划后端分开配置：规划层负责选工具，红队后端负责生成 `Wrapped_Prompt`。
 

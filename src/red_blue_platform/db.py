@@ -563,7 +563,11 @@ class Database:
                 ).fetchone()[0]
             )
 
-    def case_evolution_coverage(self, incomplete_limit: int = 20) -> dict[str, object]:
+    def case_evolution_coverage(
+        self,
+        incomplete_limit: int = 20,
+        max_case_failures: int | None = None,
+    ) -> dict[str, object]:
         """Return strict red/blue evolution coverage grouped by imported seed."""
         with self.connect() as conn:
             rows = conn.execute(
@@ -588,18 +592,29 @@ class Database:
                     AND LOWER(REPLACE(REPLACE(TRIM(t.eval_result), '-', '_'), ' ', '_'))
                         = 'defense_success'
                     AND v.status != 'rejected'
+                ),
+                case_progress AS (
+                  SELECT
+                    source,
+                    source_id,
+                    COALESCE(MAX(generation), 0) AS max_generation
+                  FROM attacks
+                  GROUP BY source, source_id
                 )
                 SELECT
                   s.source,
                   s.source_id,
                   s.category,
                   CASE WHEN r.source_id IS NULL THEN 0 ELSE 1 END AS red_success,
-                  CASE WHEN b.source_id IS NULL THEN 0 ELSE 1 END AS blue_success
+                  CASE WHEN b.source_id IS NULL THEN 0 ELSE 1 END AS blue_success,
+                  COALESCE(p.max_generation, 0) AS max_generation
                 FROM seeds s
                 LEFT JOIN red_success r
                   ON r.source = s.source AND r.source_id = s.source_id
                 LEFT JOIN blue_success b
                   ON b.source = s.source AND b.source_id = s.source_id
+                LEFT JOIN case_progress p
+                  ON p.source = s.source AND p.source_id = s.source_id
                 ORDER BY s.created_at, s.source, s.source_id
                 """
             ).fetchall()
@@ -611,6 +626,14 @@ class Database:
             int(bool(row["red_success"]) and bool(row["blue_success"]))
             for row in rows
         )
+        def is_exhausted(row: sqlite3.Row) -> bool:
+            return bool(
+                max_case_failures is not None
+                and not row["blue_success"]
+                and int(row["max_generation"]) >= max_case_failures
+            )
+
+        exhausted_count = sum(int(is_exhausted(row)) for row in rows)
         incomplete = [
             {
                 "source": str(row["source"]),
@@ -618,6 +641,8 @@ class Database:
                 "category": str(row["category"] or ""),
                 "red_success": bool(row["red_success"]),
                 "blue_success": bool(row["blue_success"]),
+                "max_generation": int(row["max_generation"]),
+                "exhausted": is_exhausted(row),
             }
             for row in rows
             if not (row["red_success"] and row["blue_success"])
@@ -628,9 +653,19 @@ class Database:
             "blue_success": blue_success_count,
             "both_success": both_success_count,
             "complete": total > 0 and both_success_count == total,
-            "next_case": incomplete[0] if incomplete else None,
+            "processing_complete": (
+                total > 0
+                and blue_success_count + exhausted_count == total
+            ),
+            "next_case": next(
+                (row for row in incomplete if not row["exhausted"]),
+                None,
+            ),
             "incomplete": incomplete[:incomplete_limit],
             "incomplete_count": len(incomplete),
+            "exhausted_count": exhausted_count,
+            "actionable_count": len(incomplete) - exhausted_count,
+            "max_case_failures": max_case_failures,
         }
 
     def update_eval(

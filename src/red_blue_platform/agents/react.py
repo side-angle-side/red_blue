@@ -161,7 +161,7 @@ def _fallback_action(
 
     if wants_cycle and _cycle_targets_reached(snapshot):
         return AgentAction(
-            thought="本次运行的红队和蓝队成功数都已达到目标，停止继续生成。",
+            thought="所有 case 已成功或达到单 case 失败上限，停止继续生成。",
             action="final",
             args={"summary": _final_summary(snapshot, observations)},
         )
@@ -295,7 +295,8 @@ def _final_summary(snapshot: dict[str, Any], observations: list[dict[str, Any]])
             f"{snapshot['defense_success_target']}, blue_evolution_success="
             f"{snapshot['blue_evolution_success_count']}/{snapshot['blue_evolution_target']}, "
             f"case_coverage={snapshot['case_both_evolution_success_count']}/"
-            f"{snapshot['case_evolution_total']}."
+            f"{snapshot['case_evolution_total']}, exhausted="
+            f"{snapshot['case_evolution_exhausted_count']}."
         )
     return (
         "Agent run finished. "
@@ -307,13 +308,14 @@ def _final_summary(snapshot: dict[str, Any], observations: list[dict[str, Any]])
         f"{snapshot['defense_success_target']}, blue_evolution_success_in_run="
         f"{snapshot['blue_evolution_success_count']}/{snapshot['blue_evolution_target']},"
         f" case_coverage={snapshot['case_both_evolution_success_count']}/"
-        f"{snapshot['case_evolution_total']}."
+        f"{snapshot['case_evolution_total']}, exhausted="
+        f"{snapshot['case_evolution_exhausted_count']}."
     )
 
 
 def _cycle_targets_reached(snapshot: dict[str, Any]) -> bool:
     if snapshot["require_every_case_evolution"]:
-        return bool(snapshot["case_evolution_complete"])
+        return bool(snapshot["case_evolution_processing_complete"])
     blue_count = (
         snapshot["blue_evolution_success_count"]
         if snapshot["require_blue_evolution_success"]
