@@ -207,10 +207,16 @@ def state_snapshot(context: AgentContext) -> dict[str, Any]:
         case_limit=context.case_concurrency,
     )
     focus_cases = (
-        case_coverage["next_cases"]
+        list(case_coverage["next_cases"])
         if context.require_every_case_evolution
         else []
     )
+    if context.case_success_target is not None:
+        remaining = max(
+            context.case_success_target - int(case_coverage["both_success"]),
+            0,
+        )
+        focus_cases = focus_cases[:remaining]
     focus_case = focus_cases[0] if focus_cases else None
     if focus_cases:
         defended_candidates = sum(
@@ -324,6 +330,7 @@ def state_snapshot(context: AgentContext) -> dict[str, Any]:
         "case_evolution_focus": focus_case,
         "case_evolution_focuses": focus_cases,
         "case_concurrency": context.case_concurrency,
+        "case_success_target": context.case_success_target,
     }
 
 
@@ -372,10 +379,16 @@ def evolve_red(args: EvolveRedArgs, context: AgentContext) -> ToolResult:
         case_limit=context.case_concurrency,
     )
     focus_cases = (
-        case_coverage["next_cases"]
+        list(case_coverage["next_cases"])
         if context.require_every_case_evolution
         else []
     )
+    if context.case_success_target is not None:
+        remaining = max(
+            context.case_success_target - int(case_coverage["both_success"]),
+            0,
+        )
+        focus_cases = focus_cases[:remaining]
     if focus_cases:
         candidates = [
             attack
@@ -436,10 +449,16 @@ def evolve_blue(args: EvolveBlueArgs, context: AgentContext) -> ToolResult:
         case_limit=context.case_concurrency,
     )
     focus_cases = (
-        case_coverage["next_cases"]
+        list(case_coverage["next_cases"])
         if context.require_every_case_evolution
         else []
     )
+    if context.case_success_target is not None:
+        remaining = max(
+            context.case_success_target - int(case_coverage["both_success"]),
+            0,
+        )
+        focus_cases = focus_cases[:remaining]
     parent = context.db.active_blue_detector()
     if parent is None:
         return ToolResult(ok=False, message="No active blue detector is available.")

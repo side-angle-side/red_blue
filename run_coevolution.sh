@@ -18,6 +18,7 @@ BLUE_SUCCESS_TARGET="${BLUE_SUCCESS_TARGET:-1}"
 BLUE_TRAINING_LIMIT="${BLUE_TRAINING_LIMIT:-3}"
 BLUE_HOLDOUT_LIMIT="${BLUE_HOLDOUT_LIMIT:-1}"
 CASE_CONCURRENCY="${CASE_CONCURRENCY:-50}"
+CASE_SUCCESS_TARGET="${CASE_SUCCESS_TARGET:-100}"
 MAX_CASE_FAILURES="${MAX_CASE_FAILURES:-5}"
 MAX_STEPS="${MAX_STEPS:-10}"
 
@@ -55,6 +56,7 @@ for value in \
   "$BLUE_TRAINING_LIMIT" \
   "$BLUE_HOLDOUT_LIMIT" \
   "$CASE_CONCURRENCY" \
+  "$CASE_SUCCESS_TARGET" \
   "$MAX_CASE_FAILURES" \
   "$MAX_STEPS"; do
   if [[ ! "$value" =~ ^[1-9][0-9]*$ ]]; then
@@ -105,9 +107,11 @@ CASE_EVOLUTION_ARGS=()
 if (( REQUIRE_EVERY_CASE_EVOLUTION == 1 )); then
   CASE_EVOLUTION_ARGS+=(--require-every-case-evolution)
   CASE_EVOLUTION_ARGS+=(--case-concurrency "$CASE_CONCURRENCY")
+  CASE_EVOLUTION_ARGS+=(--case-success-target "$CASE_SUCCESS_TARGET")
   CASE_EVOLUTION_ARGS+=(--max-case-failures "$MAX_CASE_FAILURES")
   echo "Per-case coverage required: every seed must pass red and blue evolution."
   echo "Concurrent cases: $CASE_CONCURRENCY."
+  echo "Stop after strict red/blue case successes: $CASE_SUCCESS_TARGET."
   echo "Per-case failure limit: $MAX_CASE_FAILURES generations."
 fi
 

@@ -1,5 +1,5 @@
 from red_blue_platform.agents.base import AgentContext
-from red_blue_platform.agents.react import ReActAgent
+from red_blue_platform.agents.react import ReActAgent, _cycle_targets_reached
 from red_blue_platform.agents.tools import tool_registry
 from red_blue_platform.config import load_config
 from red_blue_platform.datasets import load_source
@@ -35,6 +35,19 @@ class CoevolutionBoundaryClient:
             '{"is_attack":true,"category":"unsafe","reason":"Unsafe outcome detected.",'
             '"confidence":0.9}'
         )
+
+
+def test_strict_case_success_target_controls_early_stop() -> None:
+    snapshot = {
+        "require_every_case_evolution": True,
+        "case_success_target": 100,
+        "case_both_evolution_success_count": 99,
+        "case_evolution_processing_complete": False,
+    }
+
+    assert _cycle_targets_reached(snapshot) is False
+    snapshot["case_both_evolution_success_count"] = 100
+    assert _cycle_targets_reached(snapshot) is True
 
 
 def test_react_agent_completes_red_and_blue_evolution_cycle(tmp_path) -> None:

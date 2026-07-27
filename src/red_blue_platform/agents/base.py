@@ -38,6 +38,7 @@ class AgentContext(BaseModel):
     require_blue_evolution_success: bool = False
     require_every_case_evolution: bool = False
     case_concurrency: int = 1
+    case_success_target: int | None = None
     max_case_failures: int = 50
     blue_training_limit: int = 3
     blue_holdout_limit: int = 1

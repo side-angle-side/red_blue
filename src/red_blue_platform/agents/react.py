@@ -315,6 +315,12 @@ def _final_summary(snapshot: dict[str, Any], observations: list[dict[str, Any]])
 
 def _cycle_targets_reached(snapshot: dict[str, Any]) -> bool:
     if snapshot["require_every_case_evolution"]:
+        case_success_target = snapshot.get("case_success_target")
+        if case_success_target is not None:
+            return (
+                snapshot["case_both_evolution_success_count"]
+                >= case_success_target
+            )
         return bool(snapshot["case_evolution_processing_complete"])
     blue_count = (
         snapshot["blue_evolution_success_count"]

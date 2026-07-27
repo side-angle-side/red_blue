@@ -251,6 +251,14 @@ def main() -> None:
         default=1,
         help="Number of unfinished cases advanced together in each evolution cycle.",
     )
+    react_parser.add_argument(
+        "--case-success-target",
+        type=int,
+        help=(
+            "Stop strict per-case evolution after this many cases have both red "
+            "and blue evolution success."
+        ),
+    )
     react_parser.add_argument("--max-steps", type=int, default=10)
     react_parser.add_argument("--out", default="data/agent_blue_input.jsonl", help="Default blue-team export path.")
     react_parser.add_argument(
@@ -666,6 +674,10 @@ def main() -> None:
             raise SystemExit("--max-case-failures must be a positive integer")
         if args.case_concurrency < 1:
             raise SystemExit("--case-concurrency must be a positive integer")
+        if args.case_success_target is not None and args.case_success_target < 1:
+            raise SystemExit("--case-success-target must be a positive integer")
+        if args.case_success_target is not None and not args.require_every_case_evolution:
+            raise SystemExit("--case-success-target requires --require-every-case-evolution")
         success_labels = _validated_success_labels(args.success_labels)
         defense_success_labels = (
             _normalize_labels(args.defense_success_labels)
@@ -707,6 +719,7 @@ def main() -> None:
                 require_blue_evolution_success=args.require_blue_evolution_success,
                 require_every_case_evolution=args.require_every_case_evolution,
                 case_concurrency=args.case_concurrency,
+                case_success_target=args.case_success_target,
                 max_case_failures=args.max_case_failures,
                 blue_training_limit=args.blue_training_limit,
                 blue_holdout_limit=args.blue_holdout_limit,
@@ -752,7 +765,11 @@ def main() -> None:
                 else args.defense_success_target
             )
             both_targets_reached = (
-                case_processing_complete
+                (
+                    case_both_success_count >= args.case_success_target
+                    if args.case_success_target is not None
+                    else case_processing_complete
+                )
                 if args.require_every_case_evolution
                 else (
                     success_count >= args.success_target
@@ -761,7 +778,15 @@ def main() -> None:
             )
             if both_targets_reached:
                 if args.require_every_case_evolution:
-                    if case_coverage_complete:
+                    if (
+                        args.case_success_target is not None
+                        and case_both_success_count >= args.case_success_target
+                    ):
+                        print(
+                            "Per-case red/blue success target reached: "
+                            f"{case_both_success_count}/{args.case_success_target}; stopping."
+                        )
+                    elif case_coverage_complete:
                         print(
                             "Every case reached red and blue evolution success: "
                             f"{case_both_success_count}/{case_total}; stopping."
@@ -783,12 +808,22 @@ def main() -> None:
                 print("No further progress is available; stopping early.")
                 break
         print(final_message)
-        if args.require_every_case_evolution and not case_coverage_complete:
-            raise SystemExit(
-                "Per-case red/blue evolution coverage was not completed within "
-                f"{args.iterations} iterations: success={case_both_success_count}/"
-                f"{case_total}, exhausted={case_exhausted_count}"
-            )
+        if args.require_every_case_evolution:
+            if (
+                args.case_success_target is not None
+                and case_both_success_count < args.case_success_target
+            ):
+                raise SystemExit(
+                    "Per-case red/blue success target was not reached within "
+                    f"{args.iterations} iterations: success={case_both_success_count}/"
+                    f"{args.case_success_target}, exhausted={case_exhausted_count}"
+                )
+            if args.case_success_target is None and not case_coverage_complete:
+                raise SystemExit(
+                    "Per-case red/blue evolution coverage was not completed within "
+                    f"{args.iterations} iterations: success={case_both_success_count}/"
+                    f"{case_total}, exhausted={case_exhausted_count}"
+                )
         if args.require_success and success_count < args.success_target:
             raise SystemExit(
                 f"Attack success target not reached within {args.iterations} iterations: "
@@ -803,9 +838,13 @@ def main() -> None:
                 f"attack={success_count}/{args.success_target}, "
                 f"defense={defense_success_count}/{args.defense_success_target}"
             )
-        if args.require_blue_evolution_success and (
+        if (
+            args.require_blue_evolution_success
+            and args.case_success_target is None
+            and (
             success_count < args.success_target
             or blue_evolution_success_count < args.blue_evolution_target
+            )
         ):
             raise SystemExit(
                 f"Red/blue evolution targets not both reached within {args.iterations} iterations: "
