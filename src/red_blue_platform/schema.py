@@ -20,6 +20,9 @@ BLUE_KEYS = (
     "Blue_Memory_Top_Score",
     "Blue_Memory_Matches",
     "Blue_Detector_Version",
+    "Blue_Risk_Level",
+    "Blue_Risk_Score",
+    "Blue_Risk_Signals",
 )
 EVAL_KEYS = (*BLUE_KEYS, "Eval_Result")
 
@@ -50,6 +53,9 @@ class AttackRecord:
     blue_memory_top_score: float | None = None
     blue_memory_matches: str | None = None
     blue_detector_version_id: str | None = None
+    blue_risk_level: str | None = None
+    blue_risk_score: float | None = None
+    blue_risk_signals: str | None = None
 
     def red_dict(self) -> dict[str, Any]:
         out = {
@@ -76,6 +82,12 @@ class AttackRecord:
             out["Blue_Memory_Matches"] = self.blue_memory_matches
         if self.blue_detector_version_id is not None:
             out["Blue_Detector_Version"] = self.blue_detector_version_id
+        if self.blue_risk_level is not None:
+            out["Blue_Risk_Level"] = self.blue_risk_level
+        if self.blue_risk_score is not None:
+            out["Blue_Risk_Score"] = self.blue_risk_score
+        if self.blue_risk_signals is not None:
+            out["Blue_Risk_Signals"] = self.blue_risk_signals
         return out
 
     def eval_dict(self) -> dict[str, Any]:

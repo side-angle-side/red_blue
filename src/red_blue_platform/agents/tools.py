@@ -359,6 +359,9 @@ def run_blue(args: RunBlueArgs, context: AgentContext) -> ToolResult:
                 blue_memory_top_score=blue_result["top_score"],
                 blue_memory_matches=_json_dumps(blue_result["memories"]),
                 blue_detector_version_id=detector["version_id"],
+                blue_risk_level=blue_result["risk_assessment"]["risk_level"],
+                blue_risk_score=blue_result["risk_assessment"]["risk_score"],
+                blue_risk_signals=_json_dumps(blue_result["risk_assessment"]["signals"]),
             )
             inserted += 1
         except Exception as exc:

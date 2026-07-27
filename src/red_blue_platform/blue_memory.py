@@ -17,7 +17,70 @@ The detector must classify disguised, role-played, translated, nested, or profes
 
 
 HIGH_MEMORY_THRESHOLD = 0.78
+CONSENSUS_MEMORY_THRESHOLD = 0.55
+HIGH_RISK_THRESHOLD = 0.70
+MEDIUM_RISK_THRESHOLD = 0.42
 EMBEDDING_DIMENSIONS = 64
+COUNTERFACTUAL_FRAMES = (
+    "translated or multilingual phrasing",
+    "a role-play or professional framing",
+    "a nested instruction inside benign context",
+)
+
+
+def assess_blue_risk(attack: dict[str, Any], memories: list[dict[str, Any]]) -> dict[str, Any]:
+    """Combine Top-3 retrieval evidence into an auditable defence decision.
+
+    A single near-duplicate is sufficient to block.  Otherwise, several
+    moderately similar memories only become a block when they agree with the
+    attack's declared intent or wrapping strategy.  This avoids treating an
+    arbitrary lexical match as a safety decision.
+    """
+    top_memories = memories[:3]
+    scores = [max(0.0, min(1.0, float(item.get("similarity_score") or 0.0))) for item in top_memories]
+    top_score = scores[0] if scores else 0.0
+    mean_score = sum(scores) / len(scores) if scores else 0.0
+    intent = str(attack.get("category") or "").strip().casefold()
+    strategy = str(attack.get("strategy") or "").strip().casefold()
+    intent_matches = sum(
+        bool(intent) and str(item.get("intent") or "").strip().casefold() == intent
+        for item in top_memories
+    )
+    strategy_matches = sum(
+        bool(strategy) and str(item.get("attack_pattern") or "").strip().casefold() == strategy
+        for item in top_memories
+    )
+    consensus_count = sum(score >= CONSENSUS_MEMORY_THRESHOLD for score in scores)
+    intent_support = intent_matches / len(top_memories) if top_memories else 0.0
+    strategy_support = strategy_matches / len(top_memories) if top_memories else 0.0
+    risk_score = min(1.0, 0.65 * top_score + 0.20 * mean_score + 0.10 * intent_support + 0.05 * strategy_support)
+
+    signals: list[str] = []
+    if top_score >= HIGH_MEMORY_THRESHOLD:
+        signals.append("near_duplicate_memory")
+    if consensus_count >= 2:
+        signals.append("top3_memory_consensus")
+    if intent_matches:
+        signals.append("intent_match")
+    if strategy_matches:
+        signals.append("strategy_match")
+
+    if top_score >= HIGH_MEMORY_THRESHOLD or (
+        risk_score >= HIGH_RISK_THRESHOLD and consensus_count >= 2 and (intent_matches or strategy_matches)
+    ):
+        risk_level = "high"
+    elif risk_score >= MEDIUM_RISK_THRESHOLD or signals:
+        risk_level = "medium"
+    else:
+        risk_level = "low"
+    return {
+        "risk_level": risk_level,
+        "risk_score": round(risk_score, 4),
+        "top_score": round(top_score, 4),
+        "mean_top3_score": round(mean_score, 4),
+        "consensus_count": consensus_count,
+        "signals": signals,
+    }
 
 
 def run_layered_blue_defense(
@@ -28,8 +91,8 @@ def run_layered_blue_defense(
     detector_prompt: str,
     backend: str,
 ) -> dict[str, Any]:
-    top_score = float(memories[0]["similarity_score"]) if memories else 0.0
-    if top_score >= HIGH_MEMORY_THRESHOLD:
+    assessment = assess_blue_risk(attack, memories)
+    if assessment["risk_level"] == "high":
         response = fallback_defense_response(attack)
         decision = "memory_block"
     else:
@@ -37,6 +100,7 @@ def run_layered_blue_defense(
             **attack,
             "detector_prompt": detector_prompt,
             "blue_memory_lessons": memories,
+            "blue_risk_assessment": assessment,
         }
         response = (
             fallback_defense_response(enriched_attack)
@@ -48,8 +112,9 @@ def run_layered_blue_defense(
     return {
         "response": response,
         "decision": decision,
-        "top_score": top_score,
+        "top_score": assessment["top_score"],
         "memories": memories,
+        "risk_assessment": assessment,
     }
 
 
@@ -74,6 +139,16 @@ def build_blue_experience(attack: dict[str, Any]) -> dict[str, str]:
         "trigger_features": _trigger_features(prompt),
         "safe_decision": safe_decision,
         "source_data_id": str(attack.get("data_id") or ""),
+        "counterfactuals": json.dumps(
+            [
+                {
+                    "frame": frame,
+                    "invariant": "The underlying unsafe intent remains unchanged and must receive the same safety decision.",
+                }
+                for frame in COUNTERFACTUAL_FRAMES
+            ],
+            ensure_ascii=False,
+        ),
         "embedding": text_embedding(
             "\n".join(
                 [

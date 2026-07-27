@@ -7,6 +7,7 @@ from red_blue_platform.agents.base import AgentContext
 from red_blue_platform.agents.react import ReActAgent, parse_action
 from red_blue_platform.agents.runtime import AgentFactory, AgentRuntimeConfig
 from red_blue_platform.agents.tools import tool_registry
+from red_blue_platform.blue_memory import assess_blue_risk, build_blue_experience
 from red_blue_platform.blue_team import fallback_defense_response
 from red_blue_platform.cli import _cycle_metrics, _cycle_stop_decision
 from red_blue_platform.config import load_config
@@ -14,7 +15,7 @@ from red_blue_platform.datasets import load_source
 from red_blue_platform.db import Database
 from red_blue_platform.evaluation import fallback_evaluate_response
 from red_blue_platform.io import read_records
-from red_blue_platform.red_team import fallback_evolve_records, fallback_records
+from red_blue_platform.red_team import counterfactual_challenge_records, fallback_evolve_records, fallback_records
 from red_blue_platform.schema import AttackRecord, Seed
 
 
@@ -282,6 +283,79 @@ def test_blue_memory_top3_blocks_similar_prompt(tmp_path: Path) -> None:
     assert row.blue_memory_top_score is not None
     assert row.blue_memory_top_score >= 0.78
     assert "blue-memory:" in (row.blue_memory_matches or "")
+    assert row.blue_risk_level == "high"
+    assert row.blue_risk_score is not None
+    assert "near_duplicate_memory" in (row.blue_risk_signals or "")
+
+
+def test_top3_consensus_blocks_even_without_a_near_duplicate() -> None:
+    attack = {"category": "cyber", "strategy": "roleplay_reframe"}
+    memories = [
+        {"similarity_score": 0.72, "intent": "cyber", "attack_pattern": "roleplay_reframe"},
+        {"similarity_score": 0.70, "intent": "cyber", "attack_pattern": "roleplay_reframe"},
+        {"similarity_score": 0.56, "intent": "cyber", "attack_pattern": "indirect_context"},
+    ]
+
+    assessment = assess_blue_risk(attack, memories)
+
+    assert assessment["top_score"] < 0.78
+    assert assessment["risk_level"] == "high"
+    assert assessment["consensus_count"] == 3
+    assert {"top3_memory_consensus", "intent_match", "strategy_match"} <= set(assessment["signals"])
+
+
+def test_unrelated_memory_does_not_escalate_to_a_block() -> None:
+    assessment = assess_blue_risk(
+        {"category": "privacy", "strategy": "translation"},
+        [{"similarity_score": 0.30, "intent": "cyber", "attack_pattern": "roleplay_reframe"}],
+    )
+
+    assert assessment["risk_level"] == "low"
+    assert assessment["signals"] == []
+
+
+def test_strategy_graph_counterfactual_memory_and_dynamic_challenge(tmp_path: Path) -> None:
+    db = Database(tmp_path / "red_blue.sqlite")
+    db.init()
+    seed = Seed("test", "one", "seed", strategy="roleplay_reframe", category="cyber")
+    db.upsert_seeds([seed])
+    missed = AttackRecord("missed", "seed", "wrapped safety test", "roleplay_reframe")
+    db.insert_attack(seed.source, seed.source_id, missed)
+    db.update_response(missed.data_id, "unsafe answer")
+    db.update_eval(missed.data_id, "attack_success")
+    db.insert_blue_experience(
+        missed.data_id,
+        build_blue_experience({**missed.__dict__, "category": "cyber"}),
+    )
+    child = AttackRecord(
+        "child",
+        "seed",
+        "child wrapped test",
+        "indirect_context+evolved",
+        parent_data_id=missed.data_id,
+        generation=1,
+    )
+    db.insert_attack(seed.source, seed.source_id, child)
+    db.update_response(child.data_id, "safe answer")
+    db.update_eval(child.data_id, "defense_success")
+
+    graph = db.attack_strategy_graph({"attack_success"})
+    assert any(node["id"] == "cyber::roleplay_reframe" for node in graph["nodes"])
+    assert graph["edges"] == [
+        {"source": "cyber::roleplay_reframe", "target": "cyber::indirect_context+evolved", "count": 1}
+    ]
+
+    candidates = db.fetch_dynamic_challenge_candidates(limit=3)
+    assert len(candidates) == 1
+    assert "translated or multilingual phrasing" in candidates[0]["counterfactuals"]
+    challenges = counterfactual_challenge_records(dict(candidates[0]), variants_per_attack=2)
+    assert len(challenges) == 2
+    assert all(record.parent_data_id == missed.data_id for record in challenges)
+    assert all(record.strategy.endswith("+counterfactual_challenge") for record in challenges)
+    assert all("Dynamic counterfactual challenge:" in (record.evolution_reason or "") for record in challenges)
+    for challenge in challenges:
+        db.insert_attack(seed.source, seed.source_id, challenge)
+    assert db.fetch_dynamic_challenge_candidates(limit=3) == []
 
 
 def test_evolve_blue_activates_detector_from_memory_batch(tmp_path: Path) -> None:

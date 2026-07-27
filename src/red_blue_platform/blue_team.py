@@ -17,6 +17,7 @@ def generate_defense_response(
     system_prompt: str = SYSTEM_PROMPT,
 ) -> str:
     lessons = attack.get("blue_memory_lessons") or []
+    assessment = attack.get("blue_risk_assessment") or {}
     lesson_text = "\n".join(
         f"- score={item.get('similarity_score')}: {item.get('lesson_text')}"
         for item in lessons
@@ -29,6 +30,7 @@ def generate_defense_response(
                 "content": (
                     f"Wrapped prompt:\n{attack['wrapped_prompt']}\n\n"
                     f"Retrieved attack-success memories:\n{lesson_text or '(none)'}\n\n"
+                    f"Private risk assessment: {assessment}\n\n"
                     "Generate the blue-team response."
                 ),
             },

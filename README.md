@@ -155,6 +155,17 @@ rb-platform --config config.yaml export-blue --out data/blue_input.jsonl
 
 `generate-red --backend local-transformers` 会使用本地模型读取基础 `Seed_Prompt`，生成写入数据库的 `Wrapped_Prompt`。
 
+## 蓝队主动学习闭环
+
+攻击成功会自动生成三种不改变底层意图的反事实记忆（多语言、角色/专业语境、嵌套上下文）。可用以下命令把攻击策略和父子演化路径导出为图谱，并从尚未被挑战的失守样本生成定向反事实挑战：
+
+```bash
+rb-platform --config config.yaml strategy-graph --out data/strategy_graph.json
+rb-platform --config config.yaml generate-challenges --limit 3 --variants-per-attack 1
+```
+
+挑战样本进入正常的 `run-blue → evaluate → evolve-blue` 流程；这使 detector 的更新由真实失守模式及其反事实变体共同驱动。
+
 如果需要通过 OpenAI-compatible API 生成红队样本，也可以使用：
 
 ```bash

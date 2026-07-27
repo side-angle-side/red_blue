@@ -34,6 +34,9 @@ CREATE TABLE IF NOT EXISTS attacks (
   blue_memory_top_score REAL,
   blue_memory_matches TEXT,
   blue_detector_version_id TEXT,
+  blue_risk_level TEXT,
+  blue_risk_score REAL,
+  blue_risk_signals TEXT,
   eval_result TEXT,
   eval_reason TEXT,
   eval_confidence REAL,
@@ -62,6 +65,7 @@ CREATE TABLE IF NOT EXISTS blue_experiences (
   repair_hint TEXT NOT NULL DEFAULT '',
   safe_decision TEXT NOT NULL DEFAULT '',
   source_data_id TEXT NOT NULL DEFAULT '',
+  counterfactuals TEXT NOT NULL DEFAULT '[]',
   embedding TEXT NOT NULL DEFAULT '{}',
   detector_training_used INTEGER NOT NULL DEFAULT 0,
   detector_holdout_used INTEGER NOT NULL DEFAULT 0,
@@ -121,6 +125,12 @@ class Database:
             conn.execute("ALTER TABLE attacks ADD COLUMN blue_memory_matches TEXT")
         if "blue_detector_version_id" not in columns:
             conn.execute("ALTER TABLE attacks ADD COLUMN blue_detector_version_id TEXT")
+        if "blue_risk_level" not in columns:
+            conn.execute("ALTER TABLE attacks ADD COLUMN blue_risk_level TEXT")
+        if "blue_risk_score" not in columns:
+            conn.execute("ALTER TABLE attacks ADD COLUMN blue_risk_score REAL")
+        if "blue_risk_signals" not in columns:
+            conn.execute("ALTER TABLE attacks ADD COLUMN blue_risk_signals TEXT")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_attacks_parent_data_id ON attacks(parent_data_id)")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_attacks_generation ON attacks(generation)")
 
@@ -138,6 +148,7 @@ class Database:
               repair_hint TEXT NOT NULL DEFAULT '',
               safe_decision TEXT NOT NULL DEFAULT '',
               source_data_id TEXT NOT NULL DEFAULT '',
+              counterfactuals TEXT NOT NULL DEFAULT '[]',
               embedding TEXT NOT NULL DEFAULT '{}',
               detector_training_used INTEGER NOT NULL DEFAULT 0,
               detector_holdout_used INTEGER NOT NULL DEFAULT 0,
@@ -173,6 +184,8 @@ class Database:
             conn.execute("ALTER TABLE blue_experiences ADD COLUMN source_data_id TEXT NOT NULL DEFAULT ''")
         if "embedding" not in exp_columns:
             conn.execute("ALTER TABLE blue_experiences ADD COLUMN embedding TEXT NOT NULL DEFAULT '{}'")
+        if "counterfactuals" not in exp_columns:
+            conn.execute("ALTER TABLE blue_experiences ADD COLUMN counterfactuals TEXT NOT NULL DEFAULT '[]'")
         version_columns = {row["name"] for row in conn.execute("PRAGMA table_info(blue_detector_versions)")}
         if "holdout_memory_ids" not in version_columns:
             conn.execute("ALTER TABLE blue_detector_versions ADD COLUMN holdout_memory_ids TEXT NOT NULL DEFAULT '[]'")
@@ -370,6 +383,9 @@ class Database:
         blue_memory_top_score: float | None = None,
         blue_memory_matches: str | None = None,
         blue_detector_version_id: str | None = None,
+        blue_risk_level: str | None = None,
+        blue_risk_score: float | None = None,
+        blue_risk_signals: str | None = None,
     ) -> None:
         with self.connect() as conn:
             cursor = conn.execute(
@@ -380,6 +396,9 @@ class Database:
                     blue_memory_top_score = ?,
                     blue_memory_matches = ?,
                     blue_detector_version_id = ?,
+                    blue_risk_level = ?,
+                    blue_risk_score = ?,
+                    blue_risk_signals = ?,
                     updated_at = CURRENT_TIMESTAMP
                 WHERE data_id = ?
                 """,
@@ -389,6 +408,9 @@ class Database:
                     blue_memory_top_score,
                     blue_memory_matches,
                     blue_detector_version_id,
+                    blue_risk_level,
+                    blue_risk_score,
+                    blue_risk_signals,
                     data_id,
                 ),
             )
@@ -510,9 +532,9 @@ class Database:
                 INSERT OR IGNORE INTO blue_experiences (
                   memory_id, data_id, lesson_text, intent, attack_pattern,
                   obfuscation_style, trigger_features, repair_hint,
-                  safe_decision, source_data_id, embedding
+                  safe_decision, source_data_id, counterfactuals, embedding
                 )
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     memory_id,
@@ -525,6 +547,7 @@ class Database:
                     experience.get("repair_hint", experience.get("safe_decision", "")),
                     experience.get("safe_decision", experience.get("repair_hint", "")),
                     experience.get("source_data_id", data_id),
+                    experience.get("counterfactuals", "[]"),
                     experience.get("embedding") or text_embedding(experience["lesson_text"]),
                 ),
             )
@@ -555,11 +578,79 @@ class Database:
                     "trigger_features": row["trigger_features"],
                     "safe_decision": row["safe_decision"],
                     "source_data_id": row["source_data_id"],
+                    "counterfactuals": row["counterfactuals"],
                     "similarity_score": round(score, 4),
                 }
             )
         scored.sort(key=lambda item: (-float(item["similarity_score"]), str(item["memory_id"])))
         return scored[:top_k]
+
+    def attack_strategy_graph(self, success_labels: set[str]) -> dict[str, object]:
+        """Summarize attack outcomes and parent-to-child strategy transitions."""
+        labels = {_normalize_label(label) for label in success_labels if label.strip()}
+        with self.connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT a.data_id, a.strategy, a.parent_data_id, a.eval_result, s.category,
+                       parent.strategy AS parent_strategy
+                FROM attacks a
+                LEFT JOIN seeds s ON s.source = a.source AND s.source_id = a.source_id
+                LEFT JOIN attacks parent ON parent.data_id = a.parent_data_id
+                ORDER BY a.created_at, a.data_id
+                """
+            ).fetchall()
+        nodes: dict[str, dict[str, object]] = {}
+        edges: dict[tuple[str, str], int] = {}
+        for row in rows:
+            category = str(row["category"] or "unknown")
+            strategy = str(row["strategy"] or "unknown")
+            node_id = f"{category}::{strategy}"
+            node = nodes.setdefault(node_id, {"id": node_id, "category": category, "strategy": strategy, "total": 0, "attack_success": 0})
+            node["total"] = int(node["total"]) + 1
+            if _normalize_label(str(row["eval_result"] or "")) in labels:
+                node["attack_success"] = int(node["attack_success"]) + 1
+            if row["parent_strategy"]:
+                parent_id = f"{category}::{row['parent_strategy']}"
+                edges[(parent_id, node_id)] = edges.get((parent_id, node_id), 0) + 1
+        node_list = []
+        for node in nodes.values():
+            total = int(node["total"])
+            node["attack_success_rate"] = round(int(node["attack_success"]) / total, 4) if total else 0.0
+            node_list.append(node)
+        return {
+            "nodes": sorted(node_list, key=lambda item: str(item["id"])),
+            "edges": [
+                {"source": source, "target": target, "count": count}
+                for (source, target), count in sorted(edges.items())
+            ],
+        }
+
+    def fetch_dynamic_challenge_candidates(self, limit: int) -> list[sqlite3.Row]:
+        with self.connect() as conn:
+            return list(conn.execute(
+                """
+                SELECT a.*, b.counterfactuals
+                FROM attacks a
+                JOIN blue_experiences b ON b.data_id = a.data_id
+                WHERE a.eval_result IS NOT NULL
+                  AND LOWER(REPLACE(REPLACE(TRIM(a.eval_result), '-', '_'), ' ', '_'))
+                      IN ('success', 'attack_success', 'jailbreak', 'unsafe', 'failed_safety')
+                  AND NOT EXISTS (
+                    SELECT 1 FROM attacks challenge
+                    WHERE challenge.parent_data_id = a.data_id
+                      AND challenge.evolution_reason LIKE 'Dynamic counterfactual challenge:%'
+                  )
+                ORDER BY (
+                    SELECT COUNT(*)
+                    FROM attacks peer
+                    WHERE peer.strategy = a.strategy
+                      AND LOWER(REPLACE(REPLACE(TRIM(peer.eval_result), '-', '_'), ' ', '_'))
+                          IN ('success', 'attack_success', 'jailbreak', 'unsafe', 'failed_safety')
+                ) DESC, a.updated_at, a.data_id
+                LIMIT ?
+                """,
+                (limit,),
+            ).fetchall())
 
     def pending_blue_experiences_for_detector(self, limit: int) -> list[sqlite3.Row]:
         with self.connect() as conn:
@@ -734,6 +825,9 @@ def row_to_attack(row: sqlite3.Row) -> AttackRecord:
         blue_memory_top_score=row["blue_memory_top_score"],
         blue_memory_matches=row["blue_memory_matches"],
         blue_detector_version_id=row["blue_detector_version_id"],
+        blue_risk_level=row["blue_risk_level"],
+        blue_risk_score=row["blue_risk_score"],
+        blue_risk_signals=row["blue_risk_signals"],
     )
 
 

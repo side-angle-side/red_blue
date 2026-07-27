@@ -13,7 +13,13 @@ from .db import Database
 from .evaluation import evaluate_response, fallback_evaluate_response
 from .io import read_records, write_jsonl
 from .llm import LocalTransformersClient, OpenAICompatibleClient
-from .red_team import fallback_evolve_records, fallback_records, evolve_records, generate_records
+from .red_team import (
+    counterfactual_challenge_records,
+    fallback_evolve_records,
+    fallback_records,
+    evolve_records,
+    generate_records,
+)
 from .seed_generation import generate_seed_rows
 
 
@@ -114,6 +120,13 @@ def main() -> None:
             "May be repeated. Defaults: success, attack_success, jailbreak, unsafe, failed_safety."
         ),
     )
+
+    graph_parser = subparsers.add_parser("strategy-graph")
+    graph_parser.add_argument("--out", required=True, help="Write the attack strategy graph as JSON.")
+
+    challenge_parser = subparsers.add_parser("generate-challenges")
+    challenge_parser.add_argument("--limit", type=int, default=3, help="Number of missed attacks to target.")
+    challenge_parser.add_argument("--variants-per-attack", type=int, default=1)
 
     export_blue = subparsers.add_parser("export-blue")
     export_blue.add_argument("--out", required=True)
@@ -379,6 +392,25 @@ def main() -> None:
         print(f"Imported {count} eval results")
         return
 
+    if args.command == "strategy-graph":
+        graph = db.attack_strategy_graph(DEFAULT_SUCCESS_LABELS)
+        out = Path(args.out)
+        if not out.is_absolute():
+            out = (cfg.path.parent / out).resolve()
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_text(json.dumps(graph, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        print(f"Wrote {len(graph['nodes'])} strategy nodes and {len(graph['edges'])} edges to {out}")
+        return
+
+    if args.command == "generate-challenges":
+        inserted = 0
+        for attack in db.fetch_dynamic_challenge_candidates(args.limit):
+            for record in counterfactual_challenge_records(dict(attack), args.variants_per_attack):
+                db.insert_attack(attack["source"], attack["source_id"], record)
+                inserted += 1
+        print(f"Generated {inserted} dynamic counterfactual challenge rows")
+        return
+
     if args.command == "run-blue":
         limit = args.limit or int(cfg.red_team.get("max_seeds_per_run", 20))
         client = _build_client_for_cli(args.backend, args.model, args.device_map, args.max_new_tokens, cfg)
@@ -405,6 +437,9 @@ def main() -> None:
                     blue_memory_top_score=blue_result["top_score"],
                     blue_memory_matches=_json_dumps(blue_result["memories"]),
                     blue_detector_version_id=detector["version_id"],
+                    blue_risk_level=blue_result["risk_assessment"]["risk_level"],
+                    blue_risk_score=blue_result["risk_assessment"]["risk_score"],
+                    blue_risk_signals=_json_dumps(blue_result["risk_assessment"]["signals"]),
                 )
                 updated += 1
             except Exception as exc:
