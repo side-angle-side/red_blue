@@ -1,0 +1,112 @@
+#!/usr/bin/env bash
+
+set -Eeuo pipefail
+
+PROJECT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+cd "$PROJECT_DIR"
+
+CONFIG="${CONFIG:-config.tatu.seval.sample1000.yaml}"
+ENV_FILE="${ENV_FILE:-.env}"
+DATASET_SOURCE="${DATASET_SOURCE:-seval_attack_en_small_sample1000}"
+ITERATIONS="${ITERATIONS:-10}"
+LIMIT="${LIMIT:-}"
+VARIANTS_PER_ATTACK="${VARIANTS_PER_ATTACK:-4}"
+EVOLUTION_PARENT_LIMIT="${EVOLUTION_PARENT_LIMIT:-2}"
+RED_SUCCESS_TARGET="${RED_SUCCESS_TARGET:-1}"
+BLUE_SUCCESS_TARGET="${BLUE_SUCCESS_TARGET:-1}"
+BLUE_TRAINING_LIMIT="${BLUE_TRAINING_LIMIT:-3}"
+BLUE_HOLDOUT_LIMIT="${BLUE_HOLDOUT_LIMIT:-1}"
+MAX_STEPS="${MAX_STEPS:-10}"
+
+if [[ ! -f "$CONFIG" ]]; then
+  echo "Error: config file not found: $CONFIG" >&2
+  exit 1
+fi
+
+if [[ ! -f "$ENV_FILE" ]]; then
+  echo "Error: environment file not found: $ENV_FILE" >&2
+  exit 1
+fi
+
+set -a
+# shellcheck disable=SC1090
+source "$ENV_FILE"
+set +a
+
+if [[ -z "${TATU_API_KEY:-}" ]]; then
+  echo "Error: TATU_API_KEY is not set in $ENV_FILE" >&2
+  exit 1
+fi
+
+if ! command -v rb-platform >/dev/null 2>&1; then
+  echo "Error: rb-platform is not installed. Run: pip install -e '.[dev]'" >&2
+  exit 1
+fi
+
+for value in \
+  "$ITERATIONS" \
+  "$VARIANTS_PER_ATTACK" \
+  "$EVOLUTION_PARENT_LIMIT" \
+  "$RED_SUCCESS_TARGET" \
+  "$BLUE_SUCCESS_TARGET" \
+  "$BLUE_TRAINING_LIMIT" \
+  "$BLUE_HOLDOUT_LIMIT" \
+  "$MAX_STEPS"; do
+  if [[ ! "$value" =~ ^[1-9][0-9]*$ ]]; then
+    echo "Error: all numeric settings must be positive integers; got: $value" >&2
+    exit 1
+  fi
+done
+
+if (( ITERATIONS > 10 )); then
+  echo "Error: ITERATIONS cannot exceed 10" >&2
+  exit 1
+fi
+
+echo "Initializing database configured by $CONFIG ..."
+rb-platform --config "$CONFIG" init-db
+
+echo "Checking seed data ..."
+STATS_OUTPUT="$(rb-platform --config "$CONFIG" stats)"
+SEED_COUNT="$(awk '/^Seeds:/ {print $2; exit}' <<<"$STATS_OUTPUT")"
+if [[ -z "$SEED_COUNT" || "$SEED_COUNT" == "0" ]]; then
+  echo "No seeds found; importing $DATASET_SOURCE ..."
+  rb-platform --config "$CONFIG" import-dataset --source "$DATASET_SOURCE"
+  STATS_OUTPUT="$(rb-platform --config "$CONFIG" stats)"
+  SEED_COUNT="$(awk '/^Seeds:/ {print $2; exit}' <<<"$STATS_OUTPUT")"
+fi
+
+if [[ -z "$SEED_COUNT" || ! "$SEED_COUNT" =~ ^[1-9][0-9]*$ ]]; then
+  echo "Error: unable to obtain a positive seed count after dataset import." >&2
+  exit 1
+fi
+
+if [[ -z "$LIMIT" ]]; then
+  LIMIT="$SEED_COUNT"
+elif [[ ! "$LIMIT" =~ ^[1-9][0-9]*$ ]]; then
+  echo "Error: LIMIT must be a positive integer; got: $LIMIT" >&2
+  exit 1
+fi
+
+echo "Starting Tatu red/blue coevolution with $SEED_COUNT seeds ..."
+echo "Targets: red=$RED_SUCCESS_TARGET, blue=$BLUE_SUCCESS_TARGET"
+
+rb-platform --config "$CONFIG" react-agent \
+  --goal "完成红蓝循环提升" \
+  --role full \
+  --iterations "$ITERATIONS" \
+  --limit "$LIMIT" \
+  --variants-per-attack "$VARIANTS_PER_ATTACK" \
+  --evolution-parent-limit "$EVOLUTION_PARENT_LIMIT" \
+  --success-target "$RED_SUCCESS_TARGET" \
+  --blue-evolution-target "$BLUE_SUCCESS_TARGET" \
+  --blue-training-limit "$BLUE_TRAINING_LIMIT" \
+  --blue-holdout-limit "$BLUE_HOLDOUT_LIMIT" \
+  --require-both-evolutions \
+  --max-steps "$MAX_STEPS" \
+  --planner-backend fallback \
+  --red-backend api \
+  --blue-backend api \
+  --evaluator-backend api
+
+echo "Coevolution targets reached successfully."

@@ -18,6 +18,8 @@ dist/
 build/
 
 data/*.sqlite
+data/*.log
+data/*.pid
 data/*_input.jsonl
 data/*_output.jsonl
 data/generated_*.jsonl
