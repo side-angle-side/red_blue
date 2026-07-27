@@ -10,7 +10,7 @@ api:
   max_retries: 5
   retry_backoff_seconds: 5
   request_delay_seconds: 2
-  max_concurrency: 8
+  max_concurrency: 16
 
 red_team:
   variants_per_seed: 1
