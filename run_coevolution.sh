@@ -107,6 +107,23 @@ rb-platform --config "$CONFIG" react-agent \
   --planner-backend fallback \
   --red-backend api \
   --blue-backend api \
-  --evaluator-backend api
+  --evaluator-backend api &
+
+RUN_PID=$!
+forward_signal() {
+  kill -TERM "$RUN_PID" 2>/dev/null || true
+}
+trap forward_signal INT TERM
+
+if wait "$RUN_PID"; then
+  RUN_STATUS=0
+else
+  RUN_STATUS=$?
+fi
+trap - INT TERM
+
+if (( RUN_STATUS != 0 )); then
+  exit "$RUN_STATUS"
+fi
 
 echo "Coevolution targets reached successfully."

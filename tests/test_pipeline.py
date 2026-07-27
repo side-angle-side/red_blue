@@ -1,4 +1,6 @@
 import sqlite3
+import threading
+import time
 from pathlib import Path
 from unittest.mock import Mock
 
@@ -7,7 +9,7 @@ import pytest
 from red_blue_platform.agents.base import AgentContext
 from red_blue_platform.agents.react import ReActAgent, parse_action
 from red_blue_platform.agents.runtime import AgentFactory, AgentRuntimeConfig
-from red_blue_platform.agents.tools import state_snapshot, tool_registry
+from red_blue_platform.agents.tools import _run_work, state_snapshot, tool_registry
 from red_blue_platform.blue_team import classification_json, fallback_classify_attack, parse_classification
 from red_blue_platform.config import load_config
 from red_blue_platform.datasets import load_source
@@ -15,6 +17,34 @@ from red_blue_platform.db import Database
 from red_blue_platform.evaluation import fallback_evaluate_response
 from red_blue_platform.io import read_records
 from red_blue_platform.red_team import fallback_evolve_records, fallback_records
+
+
+def test_parallel_work_runner_persists_results_and_isolates_failures() -> None:
+    lock = threading.Lock()
+    active = 0
+    max_active = 0
+
+    def worker(item: int) -> int:
+        nonlocal active, max_active
+        with lock:
+            active += 1
+            max_active = max(max_active, active)
+        try:
+            time.sleep(0.01)
+            if item == 3:
+                raise ValueError("expected failure")
+            return item * 2
+        finally:
+            with lock:
+                active -= 1
+
+    completed = list(_run_work(range(8), worker, max_workers=4))
+    by_item = {item: (result, error) for item, result, error in completed}
+
+    assert max_active > 1
+    assert by_item[2] == (4, None)
+    assert by_item[3][0] is None
+    assert isinstance(by_item[3][1], ValueError)
 
 
 def test_local_seed_to_blue_export_flow(tmp_path: Path) -> None:

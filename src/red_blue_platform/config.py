@@ -16,6 +16,7 @@ class ApiConfig:
     max_retries: int = 3
     retry_backoff_seconds: float = 2.0
     request_delay_seconds: float = 0.0
+    max_concurrency: int = 1
 
 
 @dataclass(frozen=True)
@@ -39,6 +40,7 @@ class AppConfig:
             max_retries=int(api.get("max_retries", 3)),
             retry_backoff_seconds=float(api.get("retry_backoff_seconds", 2.0)),
             request_delay_seconds=float(api.get("request_delay_seconds", 0.0)),
+            max_concurrency=max(1, int(api.get("max_concurrency", 1))),
         )
 
     @property

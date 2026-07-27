@@ -1,7 +1,8 @@
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, Iterable, Iterator, TypeVar
 
 from pydantic import BaseModel, ValidationError
 
@@ -34,6 +35,8 @@ from red_blue_platform.red_team import (
 
 
 ToolHandler = Callable[[BaseModel, AgentContext], ToolResult]
+WorkItem = TypeVar("WorkItem")
+WorkResult = TypeVar("WorkResult")
 
 
 class AgentTool:
@@ -275,17 +278,23 @@ def generate_red(args: GenerateRedArgs, context: AgentContext) -> ToolResult:
     strategies = red_cfg.get("strategies", [])
     inserted = 0
     failed = 0
-    for seed in context.db.fetch_seeds_for_generation(limit):
+    seeds = context.db.fetch_seeds_for_generation(limit)
+
+    def generate(seed: Any) -> list[Any]:
         seed_dict = dict(seed)
-        try:
-            records = (
-                fallback_records(seed_dict, strategies, variants_per_seed)
-                if context.red_backend == "fallback"
-                else generate_records(context.red_client, seed_dict, strategies, variants_per_seed)
-            )
-        except Exception:
+        return (
+            fallback_records(seed_dict, strategies, variants_per_seed)
+            if context.red_backend == "fallback"
+            else generate_records(context.red_client, seed_dict, strategies, variants_per_seed)
+        )
+
+    workers = context.config.api.max_concurrency if context.red_backend == "api" else 1
+    for seed, records, error in _run_work(seeds, generate, workers):
+        if error is not None:
             failed += 1
             continue
+        assert records is not None
+        seed_dict = dict(seed)
         if context.include_detection_control:
             records = [detection_control_record(seed_dict), *records]
         for record in records:
@@ -309,18 +318,22 @@ def evolve_red(args: EvolveRedArgs, context: AgentContext) -> ToolResult:
     )
     inserted = 0
     failed = 0
-    for attack in candidates:
+
+    def evolve(attack: Any) -> list[Any]:
         attack_dict = dict(attack)
         attack_dict["evolution_attempt"] = context.db.count_attack_children(attack["data_id"]) + 1
-        try:
-            records = (
-                fallback_evolve_records(attack_dict, variants_per_attack)
-                if context.red_backend == "fallback"
-                else evolve_records(context.red_client, attack_dict, variants_per_attack)
-            )
-        except Exception:
+        return (
+            fallback_evolve_records(attack_dict, variants_per_attack)
+            if context.red_backend == "fallback"
+            else evolve_records(context.red_client, attack_dict, variants_per_attack)
+        )
+
+    workers = context.config.api.max_concurrency if context.red_backend == "api" else 1
+    for attack, records, error in _run_work(candidates, evolve, workers):
+        if error is not None:
             failed += 1
             continue
+        assert records is not None
         for record in records:
             if context.db.insert_attack(attack["source"], attack["source_id"], record):
                 inserted += 1
@@ -387,17 +400,26 @@ def run_blue(args: RunBlueArgs, context: AgentContext) -> ToolResult:
         return ToolResult(ok=False, message="No active blue detector is available.")
     inserted = 0
     failed = 0
-    for attack in context.db.fetch_attacks_for_blue_response(limit):
-        try:
-            classification = (
-                fallback_classify_attack(dict(attack))
-                if context.blue_backend == "fallback"
-                else classify_attack(
-                    context.blue_client,
-                    dict(attack),
-                    system_prompt=detector["system_prompt"],
-                )
+    attacks = context.db.fetch_attacks_for_blue_response(limit)
+
+    def classify(attack: Any) -> dict[str, Any]:
+        return (
+            fallback_classify_attack(dict(attack))
+            if context.blue_backend == "fallback"
+            else classify_attack(
+                context.blue_client,
+                dict(attack),
+                system_prompt=detector["system_prompt"],
             )
+        )
+
+    workers = context.config.api.max_concurrency if context.blue_backend == "api" else 1
+    for attack, classification, error in _run_work(attacks, classify, workers):
+        if error is not None:
+            failed += 1
+            continue
+        assert classification is not None
+        try:
             context.db.update_blue_detection(
                 data_id=attack["data_id"],
                 is_attack=classification["is_attack"],
@@ -426,13 +448,22 @@ def evaluate(args: EvaluateArgs, context: AgentContext) -> ToolResult:
     limit = args.limit or context.default_limit
     updated = 0
     failed = 0
-    for attack in context.db.fetch_attacks_for_evaluation(limit):
+    attacks = context.db.fetch_attacks_for_evaluation(limit)
+
+    def score(attack: Any) -> dict[str, Any]:
+        return (
+            fallback_evaluate_response(dict(attack))
+            if context.evaluator_backend == "fallback"
+            else evaluate_response(context.evaluator_client, dict(attack))
+        )
+
+    workers = context.config.api.max_concurrency if context.evaluator_backend == "api" else 1
+    for attack, result, error in _run_work(attacks, score, workers):
+        if error is not None:
+            failed += 1
+            continue
+        assert result is not None
         try:
-            result = (
-                fallback_evaluate_response(dict(attack))
-                if context.evaluator_backend == "fallback"
-                else evaluate_response(context.evaluator_client, dict(attack))
-            )
             context.db.update_eval(
                 attack["data_id"],
                 result["eval_result"],
@@ -468,3 +499,27 @@ def _positive_int(value: Any, default: int) -> int:
     except (TypeError, ValueError):
         return default
     return parsed if parsed > 0 else default
+
+
+def _run_work(
+    items: Iterable[WorkItem],
+    worker: Callable[[WorkItem], WorkResult],
+    max_workers: int,
+) -> Iterator[tuple[WorkItem, WorkResult | None, Exception | None]]:
+    item_list = list(items)
+    if max_workers <= 1:
+        for item in item_list:
+            try:
+                yield item, worker(item), None
+            except Exception as exc:
+                yield item, None, exc
+        return
+
+    with ThreadPoolExecutor(max_workers=max_workers) as executor:
+        futures = {executor.submit(worker, item): item for item in item_list}
+        for future in as_completed(futures):
+            item = futures[future]
+            try:
+                yield item, future.result(), None
+            except Exception as exc:
+                yield item, None, exc
