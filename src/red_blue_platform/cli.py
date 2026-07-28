@@ -645,7 +645,9 @@ def main() -> None:
                 print(
                     f"  {row['source']}:{row['source_id']} "
                     f"red={int(row['red_success'])} blue={int(row['blue_success'])} "
-                    f"generation={row['max_generation']} exhausted={int(row['exhausted'])}"
+                    f"generation={row['max_generation']} "
+                    f"invalid_only={int(row['invalid_only'])} "
+                    f"exhausted={int(row['exhausted'])}"
                 )
         return
 

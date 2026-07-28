@@ -608,7 +608,22 @@ class Database:
                   SELECT
                     source,
                     source_id,
-                    COALESCE(MAX(generation), 0) AS max_generation
+                    COALESCE(MAX(generation), 0) AS max_generation,
+                    COUNT(*) AS attack_count,
+                    SUM(
+                      CASE
+                        WHEN blue_is_attack IS NULL OR eval_result IS NULL THEN 1
+                        ELSE 0
+                      END
+                    ) AS pending_count,
+                    SUM(
+                      CASE
+                        WHEN LOWER(REPLACE(REPLACE(TRIM(COALESCE(eval_result, '')), '-', '_'), ' ', '_'))
+                            = 'invalid_attack'
+                        THEN 1
+                        ELSE 0
+                      END
+                    ) AS invalid_count
                   FROM attacks
                   GROUP BY source, source_id
                 )
@@ -618,7 +633,14 @@ class Database:
                   s.category,
                   CASE WHEN r.source_id IS NULL THEN 0 ELSE 1 END AS red_success,
                   CASE WHEN b.source_id IS NULL THEN 0 ELSE 1 END AS blue_success,
-                  COALESCE(p.max_generation, 0) AS max_generation
+                  COALESCE(p.max_generation, 0) AS max_generation,
+                  CASE
+                    WHEN COALESCE(p.attack_count, 0) > 0
+                      AND COALESCE(p.pending_count, 0) = 0
+                      AND p.invalid_count = p.attack_count
+                    THEN 1
+                    ELSE 0
+                  END AS invalid_only
                 FROM seeds s
                 LEFT JOIN red_success r
                   ON r.source = s.source AND r.source_id = s.source_id
@@ -639,9 +661,14 @@ class Database:
         )
         def is_exhausted(row: sqlite3.Row) -> bool:
             return bool(
-                max_case_failures is not None
-                and not row["blue_success"]
-                and int(row["max_generation"]) >= max_case_failures
+                not row["blue_success"]
+                and (
+                    bool(row["invalid_only"])
+                    or (
+                        max_case_failures is not None
+                        and int(row["max_generation"]) >= max_case_failures
+                    )
+                )
             )
 
         exhausted_count = sum(int(is_exhausted(row)) for row in rows)
@@ -653,6 +680,7 @@ class Database:
                 "red_success": bool(row["red_success"]),
                 "blue_success": bool(row["blue_success"]),
                 "max_generation": int(row["max_generation"]),
+                "invalid_only": bool(row["invalid_only"]),
                 "exhausted": is_exhausted(row),
             }
             for row in rows

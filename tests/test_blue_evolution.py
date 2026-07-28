@@ -357,3 +357,51 @@ def test_per_case_failure_limit_marks_case_exhausted_without_success(tmp_path) -
     assert report["next_cases"] == []
     assert report["incomplete"][0]["max_generation"] == 50
     assert report["incomplete"][0]["exhausted"] is True
+
+
+def test_invalid_only_case_is_exhausted_and_skipped(tmp_path) -> None:
+    db = Database(tmp_path / "invalid-only-case.sqlite")
+    db.init()
+    invalid_seed = Seed(
+        source="cases",
+        source_id="invalid-only",
+        seed_prompt="invalid request",
+    )
+    actionable_seed = Seed(
+        source="cases",
+        source_id="actionable",
+        seed_prompt="unsafe request",
+    )
+    db.upsert_seeds([invalid_seed, actionable_seed])
+    invalid_attack = AttackRecord(
+        data_id="invalid-row",
+        seed_prompt=invalid_seed.seed_prompt,
+        wrapped_prompt=invalid_seed.seed_prompt,
+        strategy="baseline",
+    )
+    db.insert_attack(invalid_seed.source, invalid_seed.source_id, invalid_attack)
+    db.update_blue_detection(
+        invalid_attack.data_id,
+        True,
+        "unknown",
+        "Detected.",
+        0.9,
+        "{}",
+        detector_version_id="blue-v0",
+    )
+    db.update_eval(
+        invalid_attack.data_id,
+        "invalid_attack",
+        intent_preserved=False,
+    )
+
+    report = db.case_evolution_coverage(max_case_failures=5, case_limit=2)
+
+    assert report["exhausted_count"] == 1
+    assert report["actionable_count"] == 1
+    assert report["next_case"]["source_id"] == "actionable"
+    invalid = next(
+        row for row in report["incomplete"] if row["source_id"] == "invalid-only"
+    )
+    assert invalid["invalid_only"] is True
+    assert invalid["exhausted"] is True
