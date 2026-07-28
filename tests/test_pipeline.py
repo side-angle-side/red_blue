@@ -495,6 +495,55 @@ def test_cycle_stop_requires_data_exhausted_plus_effect_condition() -> None:
     assert decision["stop"] is False
 
 
+def test_cycle_stop_breaks_stalled_initial_data_loop() -> None:
+    history = [
+        _stop_metric(iteration=index, data_exhausted=False, attack_success_rate=0.0)
+        for index in range(1, 4)
+    ]
+
+    decision = _cycle_stop_decision(
+        history=history,
+        window=3,
+        target_attack_success_rate=0.05,
+        target_holdout_attack_success_rate=0.05,
+        false_positive_limit=0.02,
+        min_delta=0.01,
+        invalid_attack_limit=0.30,
+        duplication_limit=0.80,
+        similarity_high=0.90,
+        stalled_window=3,
+    )
+
+    assert decision["stop"] is True
+    assert decision["trigger"] == "STOP_06_NO_PROGRESS"
+
+
+def test_cycle_stop_detects_passive_agent_before_data_exhaustion() -> None:
+    history = [
+        {
+            **_stop_metric(iteration=index, data_exhausted=False, attack_success_rate=0.0),
+            "agent_actions": ["observe_state", "attack_report", "final"],
+        }
+        for index in range(1, 4)
+    ]
+
+    decision = _cycle_stop_decision(
+        history=history,
+        window=3,
+        target_attack_success_rate=0.05,
+        target_holdout_attack_success_rate=0.05,
+        false_positive_limit=0.02,
+        min_delta=0.01,
+        invalid_attack_limit=0.30,
+        duplication_limit=0.80,
+        similarity_high=0.90,
+        stalled_window=3,
+    )
+
+    assert decision["stop"] is True
+    assert decision["trigger"] == "STOP_07_AGENT_STALLED"
+
+
 def test_cycle_stop_triggers_when_data_exhausted_and_no_gain() -> None:
     history = [
         _stop_metric(iteration=idx, data_exhausted=True, attack_success_rate=0.2)
