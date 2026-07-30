@@ -11,6 +11,7 @@ from red_blue_platform.agents.react import ReActAgent, parse_action
 from red_blue_platform.agents.runtime import AgentFactory, AgentRuntimeConfig
 from red_blue_platform.agents.tools import _run_work, state_snapshot, tool_registry
 from red_blue_platform.blue_team import classification_json, fallback_classify_attack, parse_classification
+from red_blue_platform.cli import _agent_run_made_no_progress
 from red_blue_platform.config import load_config
 from red_blue_platform.datasets import load_source
 from red_blue_platform.db import Database
@@ -45,6 +46,21 @@ def test_parallel_work_runner_persists_results_and_isolates_failures() -> None:
     assert by_item[2] == (4, None)
     assert by_item[3][0] is None
     assert isinstance(by_item[3][1], ValueError)
+
+
+def test_passive_agent_actions_do_not_keep_outer_cycle_running() -> None:
+    passive_result = Mock()
+    passive_result.steps = [
+        Mock(action="observe_state"),
+        Mock(action="attack_report"),
+        Mock(action="export_blue"),
+        Mock(action="final"),
+    ]
+    active_result = Mock()
+    active_result.steps = [Mock(action="observe_state"), Mock(action="evolve_red")]
+
+    assert _agent_run_made_no_progress(passive_result) is True
+    assert _agent_run_made_no_progress(active_result) is False
 
 
 def test_local_seed_to_blue_export_flow(tmp_path: Path) -> None:

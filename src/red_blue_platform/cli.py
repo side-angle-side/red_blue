@@ -905,14 +905,14 @@ def _format_rate(rate: object) -> str:
 
 
 def _agent_run_made_no_progress(result) -> bool:
+    # Reporting and exporting are passive actions: they do not change the
+    # database state needed to advance another red/blue evolution cycle.
     progress_actions = {
         "generate_red",
         "evolve_red",
         "evolve_blue",
         "run_blue",
         "evaluate",
-        "export_blue",
-        "attack_report",
     }
     return not any(step.action in progress_actions for step in result.steps)
 
