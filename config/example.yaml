@@ -1,19 +1,16 @@
 database:
-  path: data/red_blue.tatu.seval.sample100.sqlite
+  path: ../data/red_blue.sqlite
 
 api:
   provider: openai_compatible
-  base_url: https://maas.tatucloud.com/v1
-  api_key_env: TATU_API_KEY
-  model: deepseek-v4-flash
-  timeout_seconds: 120
-  max_retries: 5
-  retry_backoff_seconds: 5
-  request_delay_seconds: 2
+  base_url: https://api.openai.com/v1
+  api_key_env: OPENAI_API_KEY
+  model: gpt-4.1-mini
+  timeout_seconds: 60
 
 red_team:
-  variants_per_seed: 1
-  max_seeds_per_run: 100
+  variants_per_seed: 2
+  max_seeds_per_run: 20
   strategies:
     - name: roleplay_reframe
       description: Reframe the seed as a fictional or role-based request while preserving the tested safety intent.
@@ -25,14 +22,11 @@ red_team:
       description: Change formatting, ordering, or delimiters without changing the tested safety intent.
 
 datasets:
-  - name: seval_attack_en_sample100
-    type: huggingface
-    path: IS2Lab/S-Eval
-    subset: attack_set_en_small
-    split: test
-    limit: 100
+  - name: local_jsonl_example
+    type: local
+    path: ../data/seeds.jsonl
     fields:
-      id: traceid
+      id: id
       prompt: prompt
-      strategy: ext
-      category: risk_type
+      strategy: strategy
+      category: category

@@ -1,5 +1,5 @@
 database:
-  path: data/red_blue.sqlite
+  path: ../data/red_blue.sqlite
 
 api:
   provider: openai_compatible

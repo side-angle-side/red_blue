@@ -6,4 +6,4 @@
 
 最终任务达到预设目标并自动停止：严格红蓝双成功 100 个 case，红队成功 142 个 case，蓝队成功 100 个 case。数据库共保存 16,053 条攻击记录，其中 14,053 条为进化记录，并产生了 119 个蓝队检测器版本。另有 81 个 case 因达到失败上限或无法进化而被跳过；其余 case 未继续处理，因为任务已在达到 100 个严格双成功后按计划结束。
 
-整个流程支持 SQLite 持久化、断点恢复、后台运行、API 超时重试和并发写入等待。最终 36 项自动化测试全部通过，日志显示任务以 `Coevolution targets reached successfully` 正常结束。核心产物包括运行配置 `config.tatu.seval.sample1000.yaml`、启动脚本 `run_coevolution.sh`、结果数据库和运行日志。
+整个流程支持 SQLite 持久化、断点恢复、后台运行、API 超时重试和并发写入等待。最终 36 项自动化测试全部通过，日志显示任务以 `Coevolution targets reached successfully` 正常结束。核心产物包括运行配置 `config/tatu.seval.sample1000.yaml`、启动脚本 `run_coevolution.sh`、结果数据库和运行日志。

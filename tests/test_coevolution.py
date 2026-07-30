@@ -51,7 +51,7 @@ def test_strict_case_success_target_controls_early_stop() -> None:
 
 
 def test_react_agent_completes_red_and_blue_evolution_cycle(tmp_path) -> None:
-    cfg = load_config("config.example.yaml")
+    cfg = load_config("config/example.yaml")
     db = Database(tmp_path / "coevolution.sqlite")
     db.init()
     db.upsert_seeds(load_source(cfg.path, cfg.datasets[0]))
@@ -142,7 +142,7 @@ class PerCaseBoundaryClient:
 
 
 def test_react_agent_requires_red_and_blue_evolution_for_every_case(tmp_path) -> None:
-    cfg = load_config("config.example.yaml")
+    cfg = load_config("config/example.yaml")
     db = Database(tmp_path / "per-case-coevolution.sqlite")
     db.init()
     db.upsert_seeds(
@@ -192,7 +192,7 @@ def test_react_agent_requires_red_and_blue_evolution_for_every_case(tmp_path) ->
 
 
 def test_react_agent_advances_multiple_cases_in_one_cycle(tmp_path) -> None:
-    cfg = load_config("config.example.yaml")
+    cfg = load_config("config/example.yaml")
     db = Database(tmp_path / "parallel-per-case-coevolution.sqlite")
     db.init()
     db.upsert_seeds(

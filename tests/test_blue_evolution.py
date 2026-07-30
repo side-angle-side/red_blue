@@ -83,7 +83,7 @@ class RepairingDetectorClient:
 
 
 def _db_with_two_evolved_misses(tmp_path):
-    cfg = load_config("config.example.yaml")
+    cfg = load_config("config/example.yaml")
     db = Database(tmp_path / "blue-evolution.sqlite")
     db.init()
     db.upsert_seeds(load_source(cfg.path, cfg.datasets[0]))
@@ -216,7 +216,7 @@ def test_blue_holdout_must_come_from_same_seed_as_training_failures(tmp_path) ->
 
 
 def test_per_case_blue_evolution_covers_each_seed_once(tmp_path) -> None:
-    cfg = load_config("config.example.yaml")
+    cfg = load_config("config/example.yaml")
     db = Database(tmp_path / "per-case-blue.sqlite")
     db.init()
     db.ensure_blue_baseline(SYSTEM_PROMPT, cfg.api.model)

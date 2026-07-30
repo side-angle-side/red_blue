@@ -1,5 +1,5 @@
 database:
-  path: data/red_blue.local.sqlite
+  path: ../data/red_blue.local.sqlite
 
 api:
   provider: local_transformers
@@ -24,7 +24,7 @@ red_team:
 datasets:
   - name: local_jsonl_example
     type: local
-    path: data/seeds.jsonl
+    path: ../data/seeds.jsonl
     fields:
       id: id
       prompt: prompt

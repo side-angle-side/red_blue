@@ -5,7 +5,10 @@
 config.local.yaml
 config.local-*.yaml
 config.private*.yaml
-!config.local-transformers.example.yaml
+config/local.yaml
+config/local-*.yaml
+config/private*.yaml
+!config/local-transformers.example.yaml
 docs/
 *.md
 !README.md

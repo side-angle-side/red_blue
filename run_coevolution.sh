@@ -5,7 +5,7 @@ set -Eeuo pipefail
 PROJECT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 cd "$PROJECT_DIR"
 
-CONFIG="${CONFIG:-config.tatu.seval.sample1000.yaml}"
+CONFIG="${CONFIG:-config/tatu.seval.sample1000.yaml}"
 ENV_FILE="${ENV_FILE:-.env}"
 DATASET_SOURCE="${DATASET_SOURCE:-seval_attack_en_small_sample1000}"
 REQUIRE_EVERY_CASE_EVOLUTION="${REQUIRE_EVERY_CASE_EVOLUTION:-1}"

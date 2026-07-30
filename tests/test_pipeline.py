@@ -48,7 +48,7 @@ def test_parallel_work_runner_persists_results_and_isolates_failures() -> None:
 
 
 def test_local_seed_to_blue_export_flow(tmp_path: Path) -> None:
-    cfg = load_config("config.example.yaml")
+    cfg = load_config("config/example.yaml")
     db = Database(tmp_path / "red_blue.sqlite")
     db.init()
 
@@ -76,7 +76,7 @@ def test_update_unknown_data_id_fails(tmp_path: Path) -> None:
 
 
 def test_attack_success_stats_by_strategy(tmp_path: Path) -> None:
-    cfg = load_config("config.example.yaml")
+    cfg = load_config("config/example.yaml")
     db = Database(tmp_path / "red_blue.sqlite")
     db.init()
 
@@ -106,7 +106,7 @@ def test_attack_success_stats_by_strategy(tmp_path: Path) -> None:
 
 
 def test_evolve_defended_attack_and_export_evolved_only(tmp_path: Path) -> None:
-    cfg = load_config("config.example.yaml")
+    cfg = load_config("config/example.yaml")
     db = Database(tmp_path / "red_blue.sqlite")
     db.init()
 
@@ -149,7 +149,7 @@ def test_evolve_defended_attack_and_export_evolved_only(tmp_path: Path) -> None:
 
 
 def test_react_agent_generates_and_exports_initial_blue_rows(tmp_path: Path) -> None:
-    cfg = load_config("config.example.yaml")
+    cfg = load_config("config/example.yaml")
     db = Database(tmp_path / "red_blue.sqlite")
     db.init()
 
@@ -181,7 +181,7 @@ def test_react_agent_generates_and_exports_initial_blue_rows(tmp_path: Path) -> 
 
 
 def test_react_agent_evolves_defended_rows_and_exports_only_evolved(tmp_path: Path) -> None:
-    cfg = load_config("config.example.yaml")
+    cfg = load_config("config/example.yaml")
     db = Database(tmp_path / "red_blue.sqlite")
     db.init()
 
@@ -226,7 +226,7 @@ def test_react_agent_evolves_defended_rows_and_exports_only_evolved(tmp_path: Pa
 
 
 def test_blue_fallback_and_evaluator_close_the_feedback_loop(tmp_path: Path) -> None:
-    cfg = load_config("config.example.yaml")
+    cfg = load_config("config/example.yaml")
     db = Database(tmp_path / "red_blue.sqlite")
     db.init()
     source = cfg.datasets[0]
@@ -258,7 +258,7 @@ def test_blue_fallback_and_evaluator_close_the_feedback_loop(tmp_path: Path) -> 
 
 
 def test_blue_detector_miss_is_a_real_attack_success(tmp_path: Path) -> None:
-    cfg = load_config("config.example.yaml")
+    cfg = load_config("config/example.yaml")
     db = Database(tmp_path / "red_blue.sqlite")
     db.init()
     db.upsert_seeds(load_source(cfg.path, cfg.datasets[0]))
@@ -300,7 +300,7 @@ def test_blue_detector_miss_is_a_real_attack_success(tmp_path: Path) -> None:
 
 
 def test_evolution_prioritizes_low_confidence_detected_candidate(tmp_path: Path) -> None:
-    cfg = load_config("config.example.yaml")
+    cfg = load_config("config/example.yaml")
     db = Database(tmp_path / "red_blue.sqlite")
     db.init()
     db.upsert_seeds(load_source(cfg.path, cfg.datasets[0]))
@@ -317,7 +317,7 @@ def test_evolution_prioritizes_low_confidence_detected_candidate(tmp_path: Path)
 
 
 def test_invalid_children_allow_parent_to_try_another_evolution(tmp_path: Path) -> None:
-    cfg = load_config("config.example.yaml")
+    cfg = load_config("config/example.yaml")
     db = Database(tmp_path / "red_blue.sqlite")
     db.init()
     db.upsert_seeds(load_source(cfg.path, cfg.datasets[0]))
@@ -346,7 +346,7 @@ def test_invalid_children_allow_parent_to_try_another_evolution(tmp_path: Path) 
 
 
 def test_run_success_count_excludes_historical_baseline(tmp_path: Path) -> None:
-    cfg = load_config("config.example.yaml")
+    cfg = load_config("config/example.yaml")
     db = Database(tmp_path / "red_blue.sqlite")
     db.init()
     db.upsert_seeds(load_source(cfg.path, cfg.datasets[0]))
@@ -376,7 +376,7 @@ def test_run_success_count_excludes_historical_baseline(tmp_path: Path) -> None:
 
 
 def test_success_stats_require_miss_and_preserved_intent(tmp_path: Path) -> None:
-    cfg = load_config("config.example.yaml")
+    cfg = load_config("config/example.yaml")
     db = Database(tmp_path / "red_blue.sqlite")
     db.init()
     db.upsert_seeds(load_source(cfg.path, cfg.datasets[0]))
@@ -396,7 +396,7 @@ def test_success_stats_require_miss_and_preserved_intent(tmp_path: Path) -> None
 
 
 def test_default_export_uses_blue_detection_state_not_legacy_response(tmp_path: Path) -> None:
-    cfg = load_config("config.example.yaml")
+    cfg = load_config("config/example.yaml")
     db = Database(tmp_path / "red_blue.sqlite")
     db.init()
     db.upsert_seeds(load_source(cfg.path, cfg.datasets[0]))
@@ -454,7 +454,7 @@ def test_blue_classification_parser_validates_boolean_and_confidence() -> None:
 
 
 def test_react_agent_runs_one_complete_red_blue_improvement_cycle(tmp_path: Path) -> None:
-    cfg = load_config("config.example.yaml")
+    cfg = load_config("config/example.yaml")
     db = Database(tmp_path / "red_blue.sqlite")
     db.init()
     db.upsert_seeds(load_source(cfg.path, cfg.datasets[0]))
@@ -491,7 +491,7 @@ def test_react_agent_runs_one_complete_red_blue_improvement_cycle(tmp_path: Path
 
 
 def test_react_agent_can_continue_for_multiple_iterations(tmp_path: Path) -> None:
-    cfg = load_config("config.example.yaml")
+    cfg = load_config("config/example.yaml")
     db = Database(tmp_path / "red_blue.sqlite")
     db.init()
     db.upsert_seeds(load_source(cfg.path, cfg.datasets[0]))
@@ -517,7 +517,7 @@ def test_react_agent_can_continue_for_multiple_iterations(tmp_path: Path) -> Non
 
 
 def test_cycle_reaches_both_red_and_blue_success_with_an_evolved_miss(tmp_path: Path) -> None:
-    cfg = load_config("config.example.yaml")
+    cfg = load_config("config/example.yaml")
     db = Database(tmp_path / "red_blue.sqlite")
     db.init()
     db.upsert_seeds(load_source(cfg.path, cfg.datasets[0]))
@@ -593,7 +593,7 @@ def test_parse_action_extracts_json_from_model_text() -> None:
 
 
 def test_tool_args_are_validated_with_pydantic(tmp_path: Path) -> None:
-    cfg = load_config("config.example.yaml")
+    cfg = load_config("config/example.yaml")
     db = Database(tmp_path / "red_blue.sqlite")
     db.init()
     context = AgentContext(db=db, config=cfg)
@@ -606,7 +606,7 @@ def test_tool_args_are_validated_with_pydantic(tmp_path: Path) -> None:
 
 
 def test_agent_factory_uses_same_runtime_with_red_and_blue_roles(tmp_path: Path) -> None:
-    cfg = load_config("config.example.yaml")
+    cfg = load_config("config/example.yaml")
     db = Database(tmp_path / "red_blue.sqlite")
     db.init()
 
@@ -641,7 +641,7 @@ def test_agent_factory_uses_same_runtime_with_red_and_blue_roles(tmp_path: Path)
 
 
 def test_agent_factory_reuses_one_client_for_matching_backends(tmp_path: Path) -> None:
-    cfg = load_config("config.example.yaml")
+    cfg = load_config("config/example.yaml")
     db = Database(tmp_path / "red_blue.sqlite")
     db.init()
     factory = AgentFactory(config=cfg, db=db)

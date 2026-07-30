@@ -38,7 +38,7 @@ DEFAULT_DEFENSE_SUCCESS_LABELS = {
 
 def main() -> None:
     parser = argparse.ArgumentParser(prog="rb-platform")
-    parser.add_argument("--config", default="config.yaml")
+    parser.add_argument("--config", default="config/example.yaml")
     subparsers = parser.add_subparsers(dest="command", required=True)
 
     subparsers.add_parser("init-db")
