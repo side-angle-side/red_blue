@@ -14,6 +14,8 @@ from .db import Database
 from .evaluation import evaluate_response, fallback_evaluate_response
 from .io import read_records, write_jsonl
 from .llm import LocalTransformersClient, OpenAICompatibleClient
+from .live_demo import run_live_demo
+from .demo_web import serve_demo
 from .red_team import fallback_evolve_records, fallback_records, evolve_records, generate_records
 from .seed_generation import generate_seed_rows
 
@@ -123,6 +125,52 @@ def main() -> None:
         default=20,
         help="Maximum number of incomplete case IDs to print.",
     )
+
+    live_demo_parser = subparsers.add_parser(
+        "live-demo",
+        help="Run one randomly selected seed through a live API-backed red/blue evolution demo.",
+    )
+    live_demo_parser.add_argument("--source", help="Restrict random selection to one dataset source.")
+    live_demo_parser.add_argument("--seed-id", help="Use one specific seed instead of random selection.")
+    live_demo_parser.add_argument(
+        "--selection",
+        choices=("verified-success", "random"),
+        default="verified-success",
+        help="Select randomly from historical evaluator-confirmed red successes, or from all seeds.",
+    )
+
+    demo_web_parser = subparsers.add_parser(
+        "demo-web",
+        help="Serve a recorded live-demo SQLite run through a read-only data API.",
+    )
+    demo_web_parser.add_argument(
+        "--db",
+        default="data/live_demo_causal.sqlite",
+        help="Recorded live-demo SQLite database to expose through the data API.",
+    )
+    demo_web_parser.add_argument("--host", default="127.0.0.1")
+    demo_web_parser.add_argument("--port", type=int, default=8765)
+    live_demo_parser.add_argument(
+        "--success-controls",
+        type=int,
+        default=4,
+        help="Number of same-seed historical successes to revalidate before blue evolution.",
+    )
+    live_demo_parser.add_argument(
+        "--demo-db",
+        default="data/live_demo.sqlite",
+        help="Separate SQLite database used to record the presentation run.",
+    )
+    live_demo_parser.add_argument("--max-generations", type=int, default=3)
+    live_demo_parser.add_argument("--variants-per-stage", type=int, default=2)
+    live_demo_parser.add_argument("--blue-training-limit", type=int, default=1)
+    live_demo_parser.add_argument("--blue-holdout-limit", type=int, default=1)
+    live_demo_parser.add_argument(
+        "--pause",
+        action="store_true",
+        help="Wait for Enter between live API stages, for presenter-controlled pacing.",
+    )
+
     case_report_parser.add_argument(
         "--max-case-failures",
         type=int,
@@ -649,6 +697,39 @@ def main() -> None:
                     f"invalid_only={int(row['invalid_only'])} "
                     f"exhausted={int(row['exhausted'])}"
                 )
+        return
+
+    if args.command == "live-demo":
+        try:
+            result = run_live_demo(
+                config=cfg,
+                source_db=db,
+                demo_db_path=Path(args.demo_db).resolve(),
+                source=args.source,
+                source_id=args.seed_id,
+                selection=args.selection,
+                success_controls=args.success_controls,
+                max_generations=args.max_generations,
+                variants_per_stage=args.variants_per_stage,
+                blue_training_limit=args.blue_training_limit,
+                blue_holdout_limit=args.blue_holdout_limit,
+                pause=args.pause,
+            )
+        except (RuntimeError, ValueError) as exc:
+            raise SystemExit(f"Live demo failed: {exc}") from exc
+        print(
+            f"\nLive demo finished: status={result['status']}; "
+            f"records={len(result['records'])}; demo_db={result['demo_db']}"
+        )
+        return
+
+    if args.command == "demo-web":
+        if not 1 <= args.port <= 65535:
+            raise SystemExit("--port must be between 1 and 65535")
+        try:
+            serve_demo(Path(args.db).resolve(), args.host, args.port)
+        except (FileNotFoundError, ValueError) as exc:
+            raise SystemExit(f"Demo web failed: {exc}") from exc
         return
 
     if args.command == "react-agent":

@@ -228,6 +228,30 @@ rb-platform --config config/example.yaml evolve-red \
 
 `export-blue --evolved-only` 只导出新生成且尚未写入 `Response` 的 evolved rows，适合直接交给蓝队做下一轮测试。
 
+## 现场 API 进化演示
+
+`live-demo` 默认从历史上已由独立评测确认的红方成功谱系中随机抽取一个 seed，并先用当前蓝队 API 与评测 API 重验同一 seed 的 4 条成功控制样本；其中至少两条仍为有效漏检时，蓝方会现场进化 detector 并进行 holdout 验证。随后在独立的 `data/live_demo.sqlite` 中继续运行真实 API 调用：红队生成、蓝队判别、独立评测、基于检测反馈的红队下一代变异。终端会逐步显示每一代的原始 prompt、分类理由和评测理由；源数据库只读，不会被演示污染。
+
+```bash
+rb-platform --config config/tatu.seval.sample1000.yaml live-demo --pause
+```
+
+演示默认每一阶段生成 2 个变体，最多推进 3 代。使用 `--selection random` 才会从全部 seed 中纯随机抽样；可用 `--seed-id <id>` 固定展示某条样本；使用 `--max-generations 5` 增加红方尝试次数。该命令会消耗配置 API 的调用额度。
+
+## 演示数据接口
+
+为前端项目提供已记录演示的只读数据接口；服务仅读取 SQLite，不会再次调用 API 或修改数据。默认记录是一条完整的红方分支、蓝方升级和验证闭环：
+
+```bash
+rb-platform demo-web
+```
+
+前端项目通过 `http://127.0.0.1:8765/api/demo` 读取数据。也可以指定其他演示记录：
+
+```bash
+rb-platform demo-web --db data/live_demo_clean.sqlite --port 8766
+```
+
 ## ReAct Agent 编排
 
 本地无 API 的确定性运行：
